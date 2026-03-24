@@ -13,7 +13,7 @@ import os
 block_cipher = None
 
 # Project root (one level up from build/)
-project_root = os.path.dirname(os.path.dirname(os.path.abspath(SPECPATH)))
+project_root = os.path.dirname(os.path.abspath(SPECPATH))
 
 a = Analysis(
     [os.path.join(project_root, 'src', 'main.py')],
