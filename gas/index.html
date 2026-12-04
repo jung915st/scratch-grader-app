@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <title>Scratch 線上評分</title>
+  <script src="https://cdn.jsdelivr.net/npm/vue@3.5.47/dist/vue.global.prod.js"></script>
+  <?!= include('styles') ?>
+</head>
+<body>
+<div id="app" v-cloak>
+  <header>
+    <h1>Scratch 線上評分</h1>
+    <nav>
+      <button :class="{on: tab==='grade'}" @click="tab='grade'">評分</button>
+      <button :class="{on: tab==='create'}" @click="tab='create'">建立作業</button>
+      <button :class="{on: tab==='settings'}" @click="tab='settings'">設定</button>
+    </nav>
+    <span class="user">{{ user }}</span>
+  </header>
+
+  <main>
+    <div v-if="booting" class="card muted">載入中…</div>
+    <div v-if="bootError" class="notice bad">{{ bootError }}</div>
+    <div v-if="!booting && !settings.hasGeminiKey" class="notice info">
+      尚未設定 Gemini API 金鑰，目前只能分析積木、不能 AI 評分。請到
+      <button class="link" @click="tab='settings'">設定</button> 填寫。
+    </div>
+
+    <!-- ===================== 評分 ===================== -->
+    <section v-show="tab==='grade' && !booting">
+      <div class="card">
+        <div class="row">
+          <label class="field">班級
+            <select v-model="g.courseId" @change="loadWorks">
+              <option value="">請選擇班級</option>
+              <option v-for="c in courses" :key="c.id" :value="c.id">{{ c.name }}{{ c.section ? '（' + c.section + '）' : '' }}</option>
+            </select>
+          </label>
+          <label class="field grow">作業
+            <select v-model="g.workId" @change="openWork" :disabled="!g.works.length">
+              <option value="">{{ g.loadingWorks ? '載入中…' : '請選擇作業' }}</option>
+              <option v-for="w in g.works" :key="w.id" :value="w.id">
+                {{ w.title }}{{ w.state==='DRAFT' ? '（草稿）' : '' }}{{ w.byApp ? '　★App 建立' : '' }}
+              </option>
+            </select>
+          </label>
+          <div v-if="work" style="align-self:flex-end">
+            <span v-if="work.byApp" class="badge ok">App 建立：可寫回成績</span>
+            <span v-else class="badge warn">網頁建立：只能讀取，無法寫回成績</span>
+            <span class="badge">滿分 {{ work.maxPoints || '未設定' }}</span>
+            <span v-if="work.due" class="badge">截止 {{ work.due }}</span>
+            <a v-if="work.link" :href="work.link" target="_blank" class="small">在 Classroom 開啟</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" v-if="work">
+        <div class="row" style="justify-content:space-between">
+          <h2>評分量表</h2>
+          <div class="row">
+            <select v-if="savedRubrics.length" @change="applySavedRubric($event)">
+              <option value="">套用已存量表…</option>
+              <option v-for="(r,i) in savedRubrics" :key="i" :value="i">{{ r.title }}（{{ r.rubric.criteria.length }} 項）</option>
+            </select>
+            <button class="btn" @click="g.showRubric=!g.showRubric">{{ g.showRubric ? '收合' : '展開編輯' }}</button>
+            <button class="btn" @click="saveRubric" :disabled="busy">儲存量表</button>
+          </div>
+        </div>
+        <div class="small muted">
+          {{ g.rubric.criteria.length }} 項準則，量表總分 {{ rubricTotal(g.rubric) }} 分
+          <template v-if="work.maxPoints && rubricTotal(g.rubric) > work.maxPoints">（最終成績上限為作業滿分 {{ work.maxPoints }}）</template>
+        </div>
+        <rubric-editor v-if="g.showRubric" :rubric="g.rubric"></rubric-editor>
+        <label class="field" v-if="g.showRubric" style="margin-top:8px">給 AI 的補充指示（選填）
+          <textarea v-model="g.extra" rows="2" placeholder="例如：本次重點是變數與條件判斷，沒有障礙物最多給 10 分"></textarea>
+        </label>
+      </div>
+
+      <div class="card" v-if="work">
+        <div class="row" style="justify-content:space-between">
+          <h2>學生作品（{{ g.rows.length }} 人，已繳交 {{ turnedInCount }} 人）</h2>
+          <div class="row small">
+            <a v-if="g.recordUrl" :href="g.recordUrl" target="_blank">開啟評分紀錄試算表</a>
+          </div>
+        </div>
+
+        <div class="drop" :class="{over: g.dragOver}" @dragover.prevent="g.dragOver=true" @dragleave="g.dragOver=false" @drop.prevent="onDrop">
+          拖放本機 .sb3 檔到這裡，或
+          <label class="link" style="cursor:pointer">選擇檔案<input type="file" accept=".sb3" multiple hidden @change="onPick"></label>
+          <span class="small">（檔名含學生姓名會自動對應；對應不到的會新增為「本機」列，可評分與記錄，但不能寫回成績或寄信）</span>
+        </div>
+
+        <div class="row" style="margin:12px 0">
+          <button class="btn" @click="selectWhere('all')">全選</button>
+          <button class="btn" @click="selectWhere('none')">全不選</button>
+          <button class="btn" @click="selectWhere('ungraded')">選未評分</button>
+          <span class="muted small">已選 {{ selectedRows.length }} 人</span>
+          <span class="grow"></span>
+          <button class="btn primary" @click="runGrading" :disabled="busy || !selectedRows.length">
+            {{ settings.hasGeminiKey ? 'AI 評分（已選）' : '分析積木（已選）' }}
+          </button>
+          <button class="btn" @click="saveSheet()" :disabled="busy || !g.rows.length">儲存到試算表</button>
+          <button class="btn" @click="openGradeDialog" :disabled="busy || !selectedRows.length" :title="work.byApp ? '' : '網頁建立的作業無法用 API 寫成績'">寫入 Classroom 成績</button>
+          <button class="btn" @click="openMailDialog" :disabled="busy || !selectedRows.length">寄送評語</button>
+        </div>
+
+        <div v-if="g.progress.total" style="margin-bottom:10px">
+          <div class="small muted">{{ g.progress.label }} {{ g.progress.done }} / {{ g.progress.total }}<template v-if="g.progress.failed">，失敗 {{ g.progress.failed }}</template></div>
+          <div class="progress"><div :style="{width: (100*g.progress.done/g.progress.total)+'%'}"></div></div>
+        </div>
+
+        <div style="overflow-x:auto">
+        <table class="grid">
+          <thead>
+            <tr>
+              <th style="width:28px"></th>
+              <th>學生</th>
+              <th>作品檔</th>
+              <th v-for="(c,i) in g.rubric.criteria" :key="'h'+i" :title="c.name">{{ shortName(c.name) }}<br><span class="muted">/{{ c.max }}</span></th>
+              <th>總分</th>
+              <th>最終成績</th>
+              <th>給學生的評語</th>
+              <th>狀態</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="(r, idx) in g.rows" :key="r.submissionId">
+              <tr :class="{sel: r.selected}">
+                <td><input type="checkbox" v-model="r.selected"></td>
+                <td>
+                  <div>{{ r.name }}</div>
+                  <div class="small muted">{{ stateText(r) }}</div>
+                </td>
+                <td class="small">
+                  <template v-if="r.local"><span class="badge info">本機</span> {{ r.local.name }}</template>
+                  <template v-else-if="r.files.length">
+                    <select v-if="r.files.length>1" v-model="r.fileId" style="max-width:160px">
+                      <option v-for="f in r.files" :key="f.id" :value="f.id">{{ f.title }}</option>
+                    </select>
+                    <a v-else :href="r.files[0].link" target="_blank">{{ r.files[0].title }}</a>
+                  </template>
+                  <span v-else class="muted">沒有附件</span>
+                </td>
+                <td v-for="(c,i) in g.rubric.criteria" :key="'s'+i" class="num">
+                  <input type="number" min="0" :max="c.max" v-model.number="r.scores[i]" @input="recalc(r)">
+                </td>
+                <td class="num">{{ r.total ?? '' }}</td>
+                <td class="num"><input type="number" min="0" v-model.number="r.finalGrade" @input="r.finalEdited=true"></td>
+                <td class="comment"><textarea v-model="r.comment"></textarea></td>
+                <td class="small">
+                  <span v-if="r.status==='running'" class="badge info">分析中…</span>
+                  <span v-else-if="r.status==='error'" class="badge bad" :title="r.error">錯誤</span>
+                  <span v-else-if="r.total!=null" class="badge ok">已評分</span>
+                  <div v-if="r.gradeStatus" class="muted">成績：{{ r.gradeStatus }}</div>
+                  <div v-if="r.mailStatus" class="muted">評語：{{ r.mailStatus }}</div>
+                  <button class="link small" @click="r.expanded=!r.expanded">{{ r.expanded ? '收合' : '詳細' }}</button>
+                </td>
+              </tr>
+              <tr v-if="r.expanded" class="detail">
+                <td></td>
+                <td :colspan="6 + g.rubric.criteria.length">
+                  <div v-if="r.error" class="notice bad">{{ r.error }}</div>
+                  <div v-if="r.teacherNote"><b>給老師：</b>{{ r.teacherNote }}</div>
+                  <div v-if="r.reasons && r.reasons.length">
+                    <b>各項理由</b>
+                    <ul><li v-for="(x,i) in r.reasons" :key="i">{{ g.rubric.criteria[i] ? g.rubric.criteria[i].name : '' }}：{{ x }}</li></ul>
+                  </div>
+                  <div v-else-if="r.reasonsText" style="white-space:pre-wrap"><b>各項理由</b><br>{{ r.reasonsText }}</div>
+                  <div v-if="r.overview">
+                    <b>積木摘要</b>：角色 {{ r.overview.sprites }}、背景 {{ r.overview.backdrops }}、積木 {{ r.overview.blocks }}、腳本 {{ r.overview.scripts }}；
+                    變數 {{ r.overview.variables.join('、') || '無' }}；
+                    按鍵 {{ r.overview.keys.join('、') || '無' }}{{ r.overview.mouse ? '、滑鼠' : '' }}；
+                    碰撞 {{ r.overview.touching.join('、') || '無' }}；
+                    倒數計時 {{ r.overview.countdown ? '有' : '無' }}
+                    <template v-if="r.overview.emptySprites.length">；沒有程式的角色：{{ r.overview.emptySprites.join('、') }}</template>
+                  </div>
+                  <div v-if="r.model" class="muted">評分模型：{{ r.model }}</div>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== 建立作業 ===================== -->
+    <section v-show="tab==='create' && !booting">
+      <div class="notice info">只有由本 App 建立的作業，之後才能用 API 寫回成績與發還。可一次建立到多個班級。</div>
+      <div class="card">
+        <h2>班級</h2>
+        <div class="checks">
+          <label v-for="c in courses" :key="c.id"><input type="checkbox" :value="c.id" v-model="cw.courseIds"> {{ c.name }}</label>
+        </div>
+      </div>
+      <div class="card">
+        <h2>作業內容</h2>
+        <div class="row">
+          <label class="field grow">標題<input type="text" v-model="cw.title" placeholder="例如：六下期中作業-接球遊戲"></label>
+          <label class="field">滿分<input type="number" v-model.number="cw.maxPoints" min="1" style="width:90px"></label>
+          <label class="field">截止日期<input type="date" v-model="cw.dueDate"></label>
+          <label class="field">截止時間<input type="time" v-model="cw.dueTime"></label>
+        </div>
+        <label class="field" style="margin-top:8px">說明
+          <textarea v-model="cw.description" rows="4" placeholder="題目說明、繳交方式（請上傳 .sb3 檔）"></textarea>
+        </label>
+        <label class="field" style="margin-top:8px">參考連結（每行一個，選填）
+          <textarea v-model="cw.linksText" rows="2" placeholder="https://"></textarea>
+        </label>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <h2>評分量表（總分 {{ rubricTotal(cw.rubric) }}）</h2>
+          <div class="row">
+            <select v-if="savedRubrics.length" @change="applySavedRubricToCreate($event)">
+              <option value="">套用已存量表…</option>
+              <option v-for="(r,i) in savedRubrics" :key="i" :value="i">{{ r.title }}</option>
+            </select>
+            <button class="btn" @click="cw.rubric = sampleRubric()">載入範例量表</button>
+          </div>
+        </div>
+        <rubric-editor :rubric="cw.rubric"></rubric-editor>
+        <label style="display:block;margin-top:8px"><input type="checkbox" v-model="cw.rubricInDescription"> 把評分標準附在作業說明中給學生看</label>
+      </div>
+      <div class="card">
+        <div class="row">
+          <label><input type="radio" :value="false" v-model="cw.publish"> 先存成草稿（學生看不到）</label>
+          <label><input type="radio" :value="true" v-model="cw.publish"> 立即發布</label>
+          <span class="grow"></span>
+          <button class="btn primary" @click="createWork" :disabled="busy">建立到 {{ cw.courseIds.length }} 個班級</button>
+        </div>
+        <div v-if="cw.results.length" style="margin-top:12px">
+          <div v-for="r in cw.results" :key="r.courseId">
+            <span :class="['badge', r.ok ? 'ok' : 'bad']">{{ r.ok ? '成功' : '失敗' }}</span>
+            {{ r.courseName }}
+            <a v-if="r.link" :href="r.link" target="_blank" class="small">開啟</a>
+            <span v-if="r.error" class="small" style="color:var(--bad)">{{ r.error }}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== 設定 ===================== -->
+    <section v-show="tab==='settings' && !booting">
+      <div class="card">
+        <h2>Gemini API</h2>
+        <div class="row">
+          <label class="field grow">API 金鑰 <span class="small">{{ settings.hasGeminiKey ? '（已設定，留空表示不變更）' : '（尚未設定）' }}</span>
+            <input type="password" v-model="st.geminiKey" placeholder="從 Google AI Studio 取得" autocomplete="off">
+          </label>
+          <label class="field">模型
+            <input type="text" v-model="st.geminiModel" list="model-list" style="width:220px">
+            <datalist id="model-list"><option v-for="m in st.models" :key="m.id" :value="m.id">{{ m.name }}</option></datalist>
+          </label>
+          <button class="btn" style="align-self:flex-end" @click="loadModels" :disabled="busy || !settings.hasGeminiKey">讀取可用模型</button>
+        </div>
+        <p class="small muted">送給 Gemini 的只有量表、積木結構與學生代號，不含姓名與 Email。處理學生作品建議使用付費方案；免費方案的資料可能被 Google 用於改進產品。</p>
+      </div>
+      <div class="card">
+        <h2>寄送評語</h2>
+        <div class="row">
+          <label class="field">寄件者名稱<input type="text" v-model="st.mailSender"></label>
+          <label class="field grow">信件結尾署名<input type="text" v-model="st.mailSignature" placeholder="例如：資訊老師 敬上"></label>
+        </div>
+        <label style="display:block;margin-top:8px"><input type="checkbox" v-model="st.mailIncludeScores"> 信中附上成績與各項分數</label>
+      </div>
+      <div class="card">
+        <h2>評分紀錄試算表</h2>
+        <p v-if="settings.recordUrl"><a :href="settings.recordUrl" target="_blank">{{ settings.recordUrl }}</a></p>
+        <p v-else class="muted">第一次儲存評分或建立作業時會自動在你的雲端硬碟建立。</p>
+      </div>
+      <div class="row">
+        <button class="btn primary" @click="saveSettingsNow" :disabled="busy">儲存設定</button>
+        <button class="btn" @click="checkNow" :disabled="busy">連線檢查</button>
+        <button v-if="settings.hasGeminiKey" class="btn danger" @click="clearKey" :disabled="busy">刪除金鑰</button>
+      </div>
+      <div v-if="st.check" class="card" style="margin-top:12px">
+        <div>Classroom：<span :class="['badge', st.check.classroom.ok ? 'ok' : 'bad']">{{ st.check.classroom.ok ? '正常，' + st.check.classroom.courses + ' 個班級' : st.check.classroom.error }}</span></div>
+        <div>Gemini：<span :class="['badge', st.check.gemini.ok ? 'ok' : 'bad']">{{ st.check.gemini.ok ? '金鑰有效，' + st.check.gemini.models + ' 個模型可用' : st.check.gemini.error }}</span></div>
+        <div>今日剩餘寄信額度：{{ st.check.mailQuota ?? '未知' }}</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 寫入成績對話框 -->
+  <div v-if="dlg.grade" class="modal-back" @click.self="dlg.grade=null">
+    <div class="modal">
+      <h3>寫入 Classroom 成績</h3>
+      <div v-if="!work.byApp" class="notice bad">這份作業是在 Classroom 網頁建立的，Classroom API 不允許修改它的成績。請改用本 App 建立之後的作業。</div>
+      <p>將寫入 {{ dlg.grade.items.length }} 位學生的成績（最終成績欄）。<span v-if="dlg.grade.skipped" class="muted">另有 {{ dlg.grade.skipped }} 人沒有最終成績或是本機檔案，會略過。</span></p>
+      <label style="display:block"><input type="radio" value="draft" v-model="dlg.grade.mode"> 只寫入草稿成績（學生看不到，可在 Classroom 再檢查）</label>
+      <label style="display:block"><input type="radio" value="return" v-model="dlg.grade.mode"> 寫入正式成績並發還（學生會看到成績）</label>
+      <div class="row" style="justify-content:flex-end;margin-top:14px">
+        <button class="btn" @click="dlg.grade=null">取消</button>
+        <button class="btn primary" @click="doWriteGrades" :disabled="busy || !work.byApp || !dlg.grade.items.length">確定寫入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 寄送評語對話框 -->
+  <div v-if="dlg.mail" class="modal-back" @click.self="dlg.mail=null">
+    <div class="modal">
+      <h3>寄送評語給學生</h3>
+      <p>將寄出 {{ dlg.mail.items.length }} 封信到學生的學校信箱。<b>信件寄出後無法收回。</b>
+        <span v-if="dlg.mail.skipped" class="muted">另有 {{ dlg.mail.skipped }} 人沒有評語或 Email，會略過。</span>
+        <span v-if="dlg.mail.already" class="muted">其中 {{ dlg.mail.already }} 人先前已寄過。</span>
+      </p>
+      <div v-if="dlg.mail.preview">
+        <div class="small muted">第一封預覽：寄給 {{ dlg.mail.items[0].name }}（{{ dlg.mail.items[0].email }}）</div>
+        <div><b>主旨：</b>{{ dlg.mail.preview.subject }}</div>
+        <pre>{{ dlg.mail.preview.body }}</pre>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:14px">
+        <button class="btn" @click="dlg.mail=null">取消</button>
+        <button class="btn primary" @click="doSendMail" :disabled="busy || !dlg.mail.items.length">確定寄出 {{ dlg.mail.items.length }} 封</button>
+      </div>
+    </div>
+  </div>
+
+  <div v-if="toast.text" :class="['toast', toast.bad ? 'bad' : '']">{{ toast.text }}</div>
+</div>
+
+<script type="text/x-template" id="rubric-editor">
+  <table class="grid rubric-table" style="margin-top:8px">
+    <thead><tr><th style="width:28%">準則名稱</th><th style="width:90px">滿分</th><th>評分說明（等級、要看的功能）</th><th style="width:60px"></th></tr></thead>
+    <tbody>
+      <tr v-for="(c,i) in rubric.criteria" :key="i">
+        <td><input type="text" v-model="c.name"></td>
+        <td><input type="number" min="1" v-model.number="c.max"></td>
+        <td><textarea v-model="c.description" rows="2" style="width:100%"></textarea></td>
+        <td><button class="link" @click="rubric.criteria.splice(i,1)">刪除</button></td>
+      </tr>
+    </tbody>
+  </table>
+  <button class="btn" style="margin-top:6px" @click="rubric.criteria.push({name:'', max:10, description:''})">新增準則</button>
+</script>
+
+<?!= include('app.js') ?>
+</body>
+</html>

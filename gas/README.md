@@ -1,0 +1,100 @@
+# Scratch 線上評分（Google Apps Script 網頁應用程式）
+
+在瀏覽器中完成 Scratch 作業的建立、收件、AI 評分、成績回寫與評語寄送。
+
+- **建立作業**：同一份作業一次建立到多個 Classroom 班級，可附上評分標準。
+- **讀取作品**：自動列出學生繳交的 .sb3（直接對應學生，不用比對檔名），也可拖放本機檔案。
+- **AI 評分**：程式先擷取積木特徵與虛擬碼，再交給 Gemini 依量表逐項給分並寫評語；老師可在表格中修改。
+- **評分紀錄**：自動在雲端硬碟建立「Scratch 線上評分紀錄」試算表，每份作業一個工作表。
+- **成績回寫**：寫入草稿成績，或寫入正式成績並發還。
+- **評語寄送**：以 Email 寄到學生的學校信箱（Classroom API 不支援私人留言）。
+
+## 重要限制
+
+| 項目 | 說明 |
+| --- | --- |
+| 成績回寫 | Classroom API 只允許**由本 App 建立的作業**寫入成績與發還。在 Classroom 網頁手動建立的作業，只能讀取作品、評分與記錄。 |
+| 私人留言 | API 沒有留言功能，評語改以 Email 寄送。 |
+| 量表分數 | Classroom 內建評分量表的各項分數 API 只能讀不能寫，App 只寫入總分；各項分數記錄在試算表與信件中。 |
+| Cloud 專案 | 建立作業後**不要更換**本指令碼的 Google Cloud 專案（專案設定 → Google Cloud Platform 專案）。換了之後，舊作業會失去寫入成績的權限。 |
+| AI 判斷 | AI 只能看積木結構，不會實際執行作品。成績預設先寫草稿，請老師確認後再發還。 |
+
+## 安裝（約 10 分鐘）
+
+### 方法一：在網頁編輯器手動建立
+
+1. 以**學校帳號**開啟 <https://script.google.com>，按「新專案」，命名為「Scratch 線上評分」。
+2. 左側「專案設定」⚙ → 勾選「在編輯器中顯示『appsscript.json』資訊清單檔案」。
+3. 回到「編輯器」，把本資料夾的檔案逐一建立並貼上內容：
+
+   | 類型 | 檔名（編輯器中輸入的名稱） | 來源檔 |
+   | --- | --- | --- |
+   | 資訊清單 | appsscript.json | `appsscript.json`（整個取代） |
+   | 指令碼 | Code、Settings、Features、Gemini、Classroom、Records、Mail | 對應的 `.gs` 檔 |
+   | HTML | index、styles、app.js | `index.html`、`styles.html`、`app.js.html` |
+
+   預設的 `程式碼.gs` 可刪除或改名為 Code。
+4. 右上角「部署」→「新增部署作業」→ 類型選「網頁應用程式」
+   - 執行身分：**我**
+   - 誰可以存取：**只有我自己**
+5. 按「部署」並依畫面授權（Classroom、雲端硬碟、試算表、寄信、連線到外部服務）。
+6. 開啟部署後的網址，建議加入書籤。
+
+### 方法二：使用 clasp（會用命令列的老師）
+
+```bash
+npm install -g @google/clasp
+clasp login                       # 以學校帳號登入
+cd gas
+clasp create --type webapp --title "Scratch 線上評分" --rootDir .
+clasp push
+clasp deploy
+```
+
+> 第一次使用 clasp 需到 <https://script.google.com/home/usersettings> 開啟「Google Apps Script API」。
+
+## 第一次使用
+
+1. 到 <https://aistudio.google.com/apikey> 以個人或學校帳號建立 Gemini API 金鑰。處理學生作品建議綁定付費方案；免費方案的資料可能被 Google 用於改進產品。
+2. 開啟 App →「設定」→ 貼上金鑰、確認模型（預設 `gemini-3.6-flash`，可按「讀取可用模型」挑選）→ 儲存。
+3. 按「連線檢查」。若 Classroom 顯示「學校網域尚未允許 Classroom API」，請學校 Google 管理員在管理控制台開啟 Classroom 資料存取權限。
+4. 建議先在測試班用「建立作業」→「先存成草稿」確認可以建立。
+
+## 日常流程
+
+1. **建立作業**：勾選班級、填標題與截止時間、編輯量表 → 建立（可先存草稿，再到 Classroom 發布）。
+2. **評分**：選班級與作業 →「全選」或「選未評分」→「AI 評分」。App 會同時處理 3 位學生並顯示進度。
+3. **檢查**：在表格中修改各項分數、最終成績與評語；按「詳細」看 AI 的理由與積木摘要。
+4. **儲存到試算表**：AI 評分完成時會自動儲存，修改後可再按一次。
+5. **寫入 Classroom 成績**：先選「只寫入草稿成績」，到 Classroom 檢查後，再選「寫入正式成績並發還」。
+6. **寄送評語**：預覽第一封信後確認寄出。寄信額度依學校帳號而定，「連線檢查」會顯示今日剩餘額度。
+
+## 給其他老師使用
+
+其他老師請在 Apps Script 專案「總覽」頁按「建立副本」，用自己的帳號部署並設定自己的 Gemini 金鑰。設定與評分紀錄存在各自的帳號中，不會互相影響；每份副本只能寫回自己建立的作業成績。
+
+## 檔案說明
+
+| 檔案 | 內容 |
+| --- | --- |
+| `Code.gs` | 網頁入口、單一學生的分析與評分 |
+| `Features.gs` | .sb3 積木特徵擷取與虛擬碼（純 JS，可用 `node tools/test_features.js` 測試） |
+| `Gemini.gs` | Gemini API 呼叫、提示詞、結果整理 |
+| `Classroom.gs` | 班級、作業、繳交、成績回寫與發還 |
+| `Records.gs` | 評分紀錄試算表 |
+| `Mail.gs` | 評語信件 |
+| `Settings.gs` | 個人設定（使用者屬性） |
+| `index.html`、`styles.html`、`app.js.html` | Vue 3 前端 |
+
+## 本機開發
+
+```bash
+# 檢查積木分析（先把 .sb3 解壓出 project.json）
+unzip -o 作品.sb3 project.json -d /tmp/sb3
+node tools/test_features.js /tmp/sb3/project.json          # 特徵
+node tools/test_features.js /tmp/sb3/project.json --text   # 給 AI 的虛擬碼
+
+# 以假資料預覽前端（需要 vue.global.prod.js）
+npm pack vue@3.5.47 && tar xzf vue-3.5.47.tgz
+node tools/preview.js package/dist/vue.global.prod.js /tmp/preview.html
+```

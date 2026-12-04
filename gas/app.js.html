@@ -1,0 +1,417 @@
+<script>
+(function () {
+  const { createApp, reactive, ref, computed } = Vue;
+
+  /** google.script.run 包成 Promise */
+  function call(fn, ...args) {
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler((e) => reject(e && e.message ? new Error(e.message) : e))[fn](...args.map(plain));
+    });
+  }
+  /** 去掉 Vue 的 reactive proxy，確保可序列化 */
+  function plain(x) { return x === undefined ? x : JSON.parse(JSON.stringify(x)); }
+
+  function sampleRubric() {
+    return {
+      criteria: [
+        { name: '角色控制與動作設計', max: 20, description: '以鍵盤或滑鼠控制玩家角色，動作流暢。20/15/10/5/3' },
+        { name: 'NPC隨機移動與碰撞偵測', max: 20, description: 'NPC 隨機移動，碰到玩家觸發加分。20/15/10/5/3' },
+        { name: '障礙物與閃躲機制', max: 20, description: '有障礙物，碰撞時扣分或結束遊戲。20/15/10/5/3' },
+        { name: '計分與計時變數應用', max: 20, description: '計時倒數、分數變數加減正確。20/15/10/5/3' },
+        { name: '整體遊戲流程與邏輯', max: 20, description: '有開始與結束機制，流程順暢有趣。20/15/10/5/3' },
+        { name: '造型切換與條件判斷', max: 5, description: '加分項：得分或扣分時以條件判斷切換造型。5/4/3/2/1' }
+      ]
+    };
+  }
+  function emptyRubric() { return { criteria: [{ name: '', max: 20, description: '' }] }; }
+
+  const RubricEditor = { props: ['rubric'], template: '#rubric-editor' };
+
+  const app = createApp({
+    setup() {
+      const tab = ref('grade');
+      const booting = ref(true);
+      const bootError = ref('');
+      const busy = ref(false);
+      const user = ref('');
+      const courses = ref([]);
+      const settings = reactive({ hasGeminiKey: false, geminiModel: '', recordUrl: '', mailSender: '', mailSignature: '', mailIncludeScores: true });
+      const savedRubrics = ref([]);
+      const toast = reactive({ text: '', bad: false });
+      let toastTimer = null;
+      function say(text, bad) {
+        toast.text = text; toast.bad = !!bad;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toast.text = ''; }, bad ? 8000 : 4000);
+      }
+
+      /* ---------- 評分頁狀態 ---------- */
+      const g = reactive({
+        courseId: '', works: [], loadingWorks: false, workId: '',
+        rubric: emptyRubric(), showRubric: true, extra: '',
+        rows: [], recordUrl: '', dragOver: false,
+        progress: { total: 0, done: 0, failed: 0, label: '' }
+      });
+      const work = computed(() => g.works.find((w) => w.id === g.workId) || null);
+      const course = computed(() => courses.value.find((c) => c.id === g.courseId) || null);
+      const selectedRows = computed(() => g.rows.filter((r) => r.selected));
+      const turnedInCount = computed(() => g.rows.filter((r) => r.state === 'TURNED_IN' || r.state === 'RETURNED').length);
+
+      const dlg = reactive({ grade: null, mail: null });
+
+      /* ---------- 建立作業狀態 ---------- */
+      const cw = reactive({
+        courseIds: [], title: '', description: '請將完成的 Scratch 作品「下載到你的電腦」後，以 .sb3 檔上傳繳交。',
+        maxPoints: 100, dueDate: '', dueTime: '23:59', linksText: '',
+        rubric: sampleRubric(), rubricInDescription: true, publish: false, results: []
+      });
+
+      /* ---------- 設定頁狀態 ---------- */
+      const st = reactive({ geminiKey: '', geminiModel: '', mailSender: '', mailSignature: '', mailIncludeScores: true, models: [], check: null });
+
+      function applySettings(s) {
+        Object.assign(settings, s);
+        st.geminiModel = s.geminiModel; st.mailSender = s.mailSender;
+        st.mailSignature = s.mailSignature; st.mailIncludeScores = s.mailIncludeScores;
+      }
+
+      async function boot() {
+        try {
+          const b = await call('getBootstrap');
+          user.value = b.user; courses.value = b.courses;
+          applySettings(b.settings);
+          call('listSavedRubrics').then((r) => { savedRubrics.value = r; }).catch(() => {});
+        } catch (e) {
+          bootError.value = '初始化失敗：' + e.message;
+        } finally {
+          booting.value = false;
+        }
+      }
+
+      async function run(fn) {
+        busy.value = true;
+        try { return await fn(); } catch (e) { say(e.message || String(e), true); } finally { busy.value = false; }
+      }
+
+      /* ---------- 評分頁 ---------- */
+      async function loadWorks() {
+        g.works = []; g.workId = ''; g.rows = [];
+        if (!g.courseId) return;
+        g.loadingWorks = true;
+        try { g.works = await call('listCourseWork', g.courseId); }
+        catch (e) { say(e.message, true); }
+        finally { g.loadingWorks = false; }
+      }
+
+      function newRow(s, saved) {
+        const sb3 = s.files.find((f) => /\.sb3$/i.test(f.title)) || s.files[0];
+        const n = g.rubric.criteria.length;
+        const r = {
+          ...s,
+          fileId: sb3 ? sb3.id : '', local: null,
+          selected: false, expanded: false, status: '', error: '', overview: null, model: '',
+          scores: new Array(n).fill(null), reasons: [], reasonsText: '',
+          total: null, finalGrade: null, finalEdited: false, comment: '', teacherNote: '',
+          gradeStatus: '', mailStatus: ''
+        };
+        if (saved) {
+          r.scores = (saved.scores || []).slice(0, n);
+          while (r.scores.length < n) r.scores.push(null);
+          r.total = saved.total; r.finalGrade = saved.finalGrade; r.finalEdited = saved.finalGrade !== null;
+          r.comment = saved.comment || ''; r.teacherNote = saved.teacherNote || '';
+          r.reasonsText = saved.reasonsText || ''; r.gradeStatus = saved.gradeStatus || ''; r.mailStatus = saved.mailStatus || '';
+        }
+        return r;
+      }
+
+      async function openWork() {
+        g.rows = []; g.recordUrl = '';
+        if (!work.value) return;
+        await run(async () => {
+          const [subs, saved] = await Promise.all([
+            call('listSubmissions', g.courseId, g.workId),
+            call('loadResults', g.courseId, g.workId)
+          ]);
+          g.rubric = (saved.config && saved.config.rubric) || g.rubric || emptyRubric();
+          g.showRubric = !(saved.config && saved.config.rubric);
+          g.recordUrl = saved.url || '';
+          g.rows = subs.map((s) => newRow(s, saved.rows[s.submissionId]));
+        });
+      }
+
+      function rubricTotal(r) { return (r.criteria || []).reduce((a, c) => a + (Number(c.max) || 0), 0); }
+      function shortName(n) { return n.length > 8 ? n.slice(0, 8) + '…' : n; }
+
+      function applySavedRubric(ev) {
+        const r = savedRubrics.value[ev.target.value];
+        if (r) { g.rubric = plain(r.rubric); resizeScores(); }
+        ev.target.value = '';
+      }
+      function applySavedRubricToCreate(ev) {
+        const r = savedRubrics.value[ev.target.value];
+        if (r) cw.rubric = plain(r.rubric);
+        ev.target.value = '';
+      }
+      function resizeScores() {
+        const n = g.rubric.criteria.length;
+        g.rows.forEach((r) => { r.scores = r.scores.slice(0, n); while (r.scores.length < n) r.scores.push(null); recalc(r); });
+      }
+
+      function meta() {
+        return {
+          courseId: g.courseId, courseName: course.value ? course.value.name : '', courseWorkId: g.workId,
+          title: work.value.title, maxPoints: work.value.maxPoints, rubric: g.rubric
+        };
+      }
+
+      async function saveRubric() {
+        await run(async () => {
+          checkRubric(g.rubric);
+          resizeScores();
+          await call('saveAssignmentConfig', meta());
+          savedRubrics.value = await call('listSavedRubrics');
+          g.showRubric = false;
+          say('量表已儲存');
+        });
+      }
+
+      function checkRubric(r) {
+        if (!r.criteria.length) throw new Error('量表至少要有一個準則');
+        r.criteria.forEach((c) => { if (!c.name || !(c.max > 0)) throw new Error('每個準則都要有名稱與滿分'); });
+      }
+
+      function recalc(r) {
+        const vals = r.scores.filter((x) => x !== null && x !== '' && !isNaN(x));
+        r.total = vals.length ? vals.reduce((a, x) => a + Number(x), 0) : null;
+        if (!r.finalEdited) r.finalGrade = r.total === null ? null : capGrade(r.total);
+      }
+      function capGrade(total) {
+        const max = work.value && work.value.maxPoints;
+        return max ? Math.min(max, total) : total;
+      }
+
+      function selectWhere(kind) {
+        g.rows.forEach((r) => {
+          if (kind === 'all') r.selected = true;
+          else if (kind === 'none') r.selected = false;
+          else if (kind === 'ungraded') r.selected = r.total === null && (!!r.fileId || !!r.local);
+        });
+      }
+
+      function stateText(r) {
+        const m = { NEW: '未繳交', CREATED: '未繳交', TURNED_IN: '已繳交', RETURNED: '已發還', RECLAIMED_BY_STUDENT: '已取消繳交', LOCAL: '本機檔案' };
+        let t = m[r.state] || r.state;
+        if (r.late) t += '・遲交';
+        if (r.assignedGrade !== null && r.assignedGrade !== undefined) t += '・成績 ' + r.assignedGrade;
+        else if (r.draftGrade !== null && r.draftGrade !== undefined) t += '・草稿 ' + r.draftGrade;
+        return t;
+      }
+
+      /* 本機檔案 */
+      function onPick(ev) { addLocalFiles(ev.target.files); ev.target.value = ''; }
+      function onDrop(ev) { g.dragOver = false; addLocalFiles(ev.dataTransfer.files); }
+      function addLocalFiles(fileList) {
+        Array.from(fileList).filter((f) => /\.sb3$/i.test(f.name)).forEach((f) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const base64 = String(reader.result).split(',')[1];
+            const base = f.name.replace(/\.sb3$/i, '');
+            let row = g.rows.find((r) => !r.local && r.name && (base.includes(r.name) || base.includes(r.name.replace(/^.*號/, ''))));
+            if (!row) {
+              row = newRow({ submissionId: 'local-' + f.name, userId: '', name: base, email: '', state: 'LOCAL', late: false, draftGrade: null, assignedGrade: null, files: [], link: '' });
+              g.rows.push(row);
+            }
+            row.local = { name: f.name, base64 };
+            row.selected = true;
+            say('已加入本機檔案：' + f.name + (row.submissionId.startsWith('local-') ? '（未對應到學生）' : '（對應 ' + row.name + '）'));
+          };
+          reader.readAsDataURL(f);
+        });
+      }
+
+      /* 批次分析／評分：每位學生一次呼叫，3 個同時進行 */
+      async function runGrading() {
+        try { checkRubric(g.rubric); } catch (e) { return say(e.message, true); }
+        const todo = selectedRows.value.filter((r) => r.fileId || r.local);
+        if (!todo.length) return say('已選的學生都沒有作品檔', true);
+        const useAi = settings.hasGeminiKey;
+        busy.value = true;
+        Object.assign(g.progress, { total: todo.length, done: 0, failed: 0, label: useAi ? 'AI 評分中' : '分析中' });
+        const queue = todo.slice();
+        const worker = async () => {
+          while (queue.length) {
+            const r = queue.shift();
+            r.status = 'running'; r.error = '';
+            try {
+              const req = {
+                fileId: r.local ? '' : r.fileId,
+                base64: r.local ? r.local.base64 : '',
+                fileName: r.local ? r.local.name : '',
+                rubric: { title: work.value.title, description: work.value.description, criteria: g.rubric.criteria },
+                label: 'S' + String(g.rows.indexOf(r) + 1).padStart(2, '0'),
+                grade: useAi,
+                extraInstruction: g.extra
+              };
+              const res = await call('analyzeAndGrade', req);
+              r.overview = res.overview;
+              if (res.grading) {
+                r.scores = res.grading.criteria.map((c) => c.score);
+                r.reasons = res.grading.criteria.map((c) => c.reason);
+                r.comment = res.grading.comment;
+                r.teacherNote = res.grading.teacherNote;
+                r.model = res.grading.model;
+                r.finalEdited = false;
+                recalc(r);
+              }
+              r.status = 'done';
+            } catch (e) {
+              r.status = 'error'; r.error = e.message || String(e); g.progress.failed++;
+            }
+            g.progress.done++;
+          }
+        };
+        await Promise.all([worker(), worker(), worker()]);
+        g.progress.label = useAi ? 'AI 評分完成' : '分析完成';
+        busy.value = false;
+        if (useAi) await saveSheet(todo.filter((r) => r.status === 'done'), true);
+        say('完成 ' + (g.progress.done - g.progress.failed) + ' 份' + (g.progress.failed ? '，失敗 ' + g.progress.failed + ' 份（點「詳細」看原因）' : ''), g.progress.failed > 0);
+      }
+
+      function rowForSheet(r) {
+        return {
+          submissionId: r.submissionId, name: r.name, email: r.email, state: stateText(r),
+          fileTitle: r.local ? r.local.name : ((r.files.find((f) => f.id === r.fileId) || {}).title || ''),
+          scores: r.scores, reasons: r.reasons, total: r.total, finalGrade: r.finalGrade,
+          comment: r.comment, teacherNote: r.teacherNote, gradeStatus: r.gradeStatus, mailStatus: r.mailStatus
+        };
+      }
+
+      async function saveSheet(rows, quiet) {
+        rows = rows || g.rows.filter((r) => r.total !== null || r.comment);
+        if (!rows.length) { if (!quiet) say('沒有可儲存的評分'); return; }
+        await run(async () => {
+          const res = await call('saveResults', meta(), rows.map(rowForSheet));
+          g.recordUrl = res.url;
+          if (!quiet) say('已儲存 ' + res.saved + ' 筆到試算表');
+        });
+      }
+
+      /* 寫入成績 */
+      function openGradeDialog() {
+        const ok = selectedRows.value.filter((r) => !r.local && r.finalGrade !== null && r.finalGrade !== '');
+        dlg.grade = { items: ok, skipped: selectedRows.value.length - ok.length, mode: 'draft' };
+      }
+      async function doWriteGrades() {
+        const d = dlg.grade;
+        await run(async () => {
+          const opt = d.mode === 'return' ? { assign: true, giveBack: true } : { assign: false, giveBack: false };
+          const res = await call('writeGrades', g.courseId, g.workId, d.items.map((r) => ({ submissionId: r.submissionId, grade: r.finalGrade })), opt);
+          const stamp = today();
+          let fail = 0, firstErr = '';
+          res.forEach((x) => {
+            const r = g.rows.find((y) => y.submissionId === x.submissionId);
+            if (!r) return;
+            if (x.ok) {
+              r.gradeStatus = (d.mode === 'return' ? '已發還 ' : '草稿 ') + r.finalGrade + '（' + stamp + '）';
+              if (d.mode === 'return') { r.assignedGrade = r.finalGrade; r.state = 'RETURNED'; } else r.draftGrade = r.finalGrade;
+            } else { fail++; firstErr = firstErr || x.error; r.gradeStatus = '失敗：' + x.error; }
+          });
+          dlg.grade = null;
+          say('成績寫入完成：成功 ' + (res.length - fail) + '，失敗 ' + fail + (firstErr ? '。' + firstErr : ''), fail > 0);
+        });
+        await saveSheet(d.items, true);
+      }
+
+      /* 寄送評語 */
+      async function openMailDialog() {
+        const sel = selectedRows.value;
+        const items = sel.filter((r) => !r.local && r.email && r.comment);
+        const d = { items, skipped: sel.length - items.length, already: items.filter((r) => r.mailStatus && r.mailStatus.startsWith('已寄')).length, preview: null };
+        dlg.mail = d;
+        if (items.length) {
+          await run(async () => { d.preview = await call('composeCommentMail', mailMeta(), mailItem(items[0])); });
+        }
+      }
+      function mailMeta() { return { title: work.value.title, maxPoints: work.value.maxPoints }; }
+      function mailItem(r) {
+        return {
+          submissionId: r.submissionId, name: r.name.replace(/^.*號/, '') || r.name, email: r.email, comment: r.comment, finalGrade: r.finalGrade,
+          criteria: g.rubric.criteria.map((c, i) => ({ name: c.name, max: c.max, score: r.scores[i] }))
+        };
+      }
+      async function doSendMail() {
+        const d = dlg.mail;
+        await run(async () => {
+          const res = await call('sendComments', mailMeta(), d.items.map(mailItem));
+          let fail = 0;
+          res.forEach((x) => {
+            const r = g.rows.find((y) => y.submissionId === x.submissionId);
+            if (!r) return;
+            if (x.ok) r.mailStatus = '已寄 ' + today(); else { fail++; r.mailStatus = '寄送失敗：' + x.error; }
+          });
+          dlg.mail = null;
+          say('評語寄出：成功 ' + (res.length - fail) + '，失敗 ' + fail, fail > 0);
+        });
+        await saveSheet(d.items, true);
+      }
+
+      function today() {
+        const d = new Date();
+        return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      }
+
+      /* ---------- 建立作業 ---------- */
+      async function createWork() {
+        await run(async () => {
+          checkRubric(cw.rubric);
+          if (!cw.courseIds.length) throw new Error('請至少選擇一個班級');
+          if (!cw.title.trim()) throw new Error('請輸入作業標題');
+          if (cw.publish && !confirm('作業將立即發布到 ' + cw.courseIds.length + ' 個班級，學生會收到通知。確定嗎？')) return;
+          cw.results = await call('createCourseWork', {
+            courseIds: cw.courseIds, title: cw.title.trim(), description: cw.description,
+            maxPoints: cw.maxPoints, dueDate: cw.dueDate, dueTime: cw.dueTime, publish: cw.publish,
+            rubric: cw.rubric, rubricInDescription: cw.rubricInDescription,
+            links: cw.linksText.split('\n').map((s) => s.trim()).filter(Boolean)
+          });
+          const ok = cw.results.filter((r) => r.ok).length;
+          say('已建立 ' + ok + ' 個班級的作業' + (ok < cw.results.length ? '，有失敗項目' : ''), ok < cw.results.length);
+          savedRubrics.value = await call('listSavedRubrics');
+          applySettings(await call('getSettings'));
+        });
+      }
+
+      /* ---------- 設定 ---------- */
+      async function saveSettingsNow() {
+        await run(async () => {
+          applySettings(await call('saveSettings', {
+            geminiKey: st.geminiKey, geminiModel: st.geminiModel, mailSender: st.mailSender,
+            mailSignature: st.mailSignature, mailIncludeScores: st.mailIncludeScores
+          }));
+          st.geminiKey = '';
+          say('設定已儲存');
+        });
+      }
+      async function clearKey() {
+        if (!confirm('確定刪除 Gemini API 金鑰？')) return;
+        await run(async () => { applySettings(await call('saveSettings', { geminiKey: '-' })); say('金鑰已刪除'); });
+      }
+      async function loadModels() { await run(async () => { st.models = await call('listGeminiModels'); say('找到 ' + st.models.length + ' 個模型'); }); }
+      async function checkNow() { await run(async () => { st.check = await call('checkConnections'); }); }
+
+      boot();
+
+      return {
+        tab, booting, bootError, busy, user, courses, settings, savedRubrics, toast,
+        g, work, selectedRows, turnedInCount, dlg, cw, st,
+        loadWorks, openWork, rubricTotal, shortName, applySavedRubric, applySavedRubricToCreate, saveRubric,
+        recalc, selectWhere, stateText, onPick, onDrop, runGrading, saveSheet, openGradeDialog, doWriteGrades,
+        openMailDialog, doSendMail, createWork, saveSettingsNow, clearKey, loadModels, checkNow, sampleRubric
+      };
+    }
+  });
+  app.component('rubric-editor', RubricEditor);
+  app.mount('#app');
+})();
+</script>

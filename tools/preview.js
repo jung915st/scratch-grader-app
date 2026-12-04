@@ -1,0 +1,52 @@
+// 本機預覽前端：node tools/preview.js <vue.global.prod.js 路徑> <輸出 html>
+// 把 index.html 的 include 展開，並以假的 google.script.run 取代 Apps Script 後端。
+const fs = require('fs');
+const path = require('path');
+const dir = path.join(__dirname, '..', 'gas');
+const [vuePath, outPath] = process.argv.slice(2);
+let html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
+const mock = `<script>
+const DB = {
+  courses: [{id:'c1', name:'6年1班', section:'', link:'#'}, {id:'c2', name:'6年2班', section:'', link:'#'}],
+  works: {c1: [
+    {id:'w1', title:'六下期中作業-接球遊戲', description:'', state:'PUBLISHED', maxPoints:100, due:'2026-12-20 23:59', link:'#', byApp:true},
+    {id:'w0', title:'六上期中作業-小遊戲', description:'', state:'PUBLISHED', maxPoints:100, due:'2026-11-29 23:59', link:'#', byApp:false}]},
+  subs: ['6年一班01號王小明','6年一班02號陳小華','6年一班03號林小美','6年一班04號張小強'].map((n,i)=>({
+    submissionId:'s'+i, userId:'u'+i, name:n, email:'s'+i+'@school.example', state: i===3?'CREATED':'TURNED_IN', late:i===2,
+    draftGrade:null, assignedGrade:null, files: i===3?[]:[{id:'f'+i, title:'作品'+i+'.sb3', link:'#'}], link:'#'}))
+};
+const rubric = {criteria:[{name:'角色控制與動作設計',max:20,description:''},{name:'NPC隨機移動與碰撞偵測',max:20,description:''},{name:'計分與計時變數應用',max:20,description:''},{name:'造型切換與條件判斷',max:5,description:''}]};
+const impl = {
+  getBootstrap: () => ({user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses}),
+  getSettings: () => ({hasGeminiKey:true, geminiModel:'gemini-3.6-flash', recordUrl:'', mailSender:'資訊老師', mailSignature:'資訊老師 敬上', mailIncludeScores:true}),
+  listSavedRubrics: () => [{title:'六上期中作業-小遊戲', rubric}],
+  listCourseWork: (c) => DB.works[c] || [],
+  listSubmissions: () => DB.subs,
+  loadResults: (c, w) => ({config: w==='w1' ? {rubric} : null, url:'https://docs.google.com/x', rows:{}}),
+  analyzeAndGrade: (req) => ({overview:{sprites:6, backdrops:2, blocks:134, scripts:26, variables:['分數','時間'], keys:['space'], mouse:true, touching:['貓→球'], countdown:true, emptySprites:[]},
+    grading: {criteria: req.rubric.criteria.map((c,i)=>({name:c.name, max:c.max, score: Math.max(1, c.max - 3*i), reason:'看到 '+c.name+' 相關積木'})),
+      comment:'你的遊戲用滑鼠控制獨角獸，動作很順暢，倒數計時也做得很完整！可以試著在碰到雪花時加上音效，讓玩家更清楚自己被扣分。', teacherNote:'', model:'gemini-3.6-flash'}}),
+  saveResults: (m, rows) => ({url:'https://docs.google.com/x', saved: rows.length}),
+  saveAssignmentConfig: (m) => m,
+  writeGrades: (c, w, items) => items.map(x=>({submissionId:x.submissionId, ok:true})),
+  composeCommentMail: (m, it) => ({subject:'【'+m.title+'】老師的評語', body: it.name+' 你好：\\n\\n'+it.comment}),
+  sendComments: (m, items) => items.map(x=>({submissionId:x.submissionId, ok:true})),
+  createCourseWork: (s) => s.courseIds.map(id=>({courseId:id, courseName:id, ok:true, link:'#'})),
+  saveSettings: () => impl.getSettings(), listGeminiModels: () => [{id:'gemini-3.6-flash', name:'Gemini 3.6 Flash'}],
+  checkConnections: () => ({classroom:{ok:true, courses:2}, gemini:{ok:true, models:5}, mailQuota:1500})
+};
+window.__calls = [];
+function runner(ok, fail) {
+  return new Proxy({}, {get(_, k) {
+    if (k === 'withSuccessHandler') return (f) => runner(f, fail);
+    if (k === 'withFailureHandler') return (f) => runner(ok, f);
+    return (...args) => { window.__calls.push([k, args]); setTimeout(() => { try { ok(impl[k](...args)); } catch (e) { fail(e); } }, 150); };
+  }});
+}
+window.google = {script: {run: runner(()=>{}, ()=>{})}};
+</script>`;
+html = html.replace(/<\?!= include\('styles'\) \?>/, fs.readFileSync(path.join(dir, 'styles.html'), 'utf8'));
+html = html.replace(/<\?!= include\('app.js'\) \?>/, mock + fs.readFileSync(path.join(dir, 'app.js.html'), 'utf8'));
+html = html.replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/vue@[^"]+/, 'file://' + path.resolve(vuePath));
+fs.writeFileSync(outPath, html);
+console.log('wrote', outPath);
