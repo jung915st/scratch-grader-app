@@ -5,6 +5,8 @@
  * 名稱不以底線結尾的函式；以底線結尾的函式為內部使用，前端無法呼叫。
  */
 
+const APP_VERSION = '0.2.0';
+
 function doGet() {
   return HtmlService.createTemplateFromFile('index')
     .evaluate()
@@ -21,6 +23,7 @@ function include(name) {
 /** 首頁初始化資料：使用者、設定、班級清單 */
 function getBootstrap() {
   return {
+    version: APP_VERSION,
     user: Session.getActiveUser().getEmail(),
     settings: getSettings(),
     courses: listCourses()

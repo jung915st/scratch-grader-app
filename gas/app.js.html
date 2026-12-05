@@ -1,6 +1,6 @@
 <script>
 (function () {
-  const { createApp, reactive, ref, computed } = Vue;
+  const { createApp, reactive, ref, computed, watch } = Vue;
 
   /** google.script.run 包成 Promise */
   function call(fn, ...args) {
@@ -69,7 +69,13 @@
       });
 
       /* ---------- 設定頁狀態 ---------- */
-      const st = reactive({ geminiKey: '', geminiModel: '', mailSender: '', mailSignature: '', mailIncludeScores: true, models: [], check: null });
+      const st = reactive({ geminiKey: '', geminiModel: '', mailSender: '', mailSignature: '', mailIncludeScores: true, models: [], customModel: false, check: null });
+      /** 模型清單：Gemini 系列在前，版本新的在前 */
+      const modelOptions = computed(() => st.models.slice().sort((a, b) => {
+        const ga = /^gemini-/.test(a.id) ? 0 : 1, gb = /^gemini-/.test(b.id) ? 0 : 1;
+        return ga - gb || b.id.localeCompare(a.id, 'en', { numeric: true });
+      }));
+      const version = ref('');
 
       function applySettings(s) {
         Object.assign(settings, s);
@@ -80,7 +86,7 @@
       async function boot() {
         try {
           const b = await call('getBootstrap');
-          user.value = b.user; courses.value = b.courses;
+          user.value = b.user; courses.value = b.courses; version.value = b.version || '';
           applySettings(b.settings);
           call('listSavedRubrics').then((r) => { savedRubrics.value = r; }).catch(() => {});
         } catch (e) {
@@ -407,19 +413,27 @@
           }));
           st.geminiKey = '';
           say('設定已儲存');
+          if (settings.hasGeminiKey && !st.models.length) call('listGeminiModels').then((m) => { st.models = m; }).catch(() => {});
         });
       }
       async function clearKey() {
         if (!confirm('確定刪除 Gemini API 金鑰？')) return;
         await run(async () => { applySettings(await call('saveSettings', { geminiKey: '-' })); say('金鑰已刪除'); });
       }
-      async function loadModels() { await run(async () => { st.models = await call('listGeminiModels'); say('找到 ' + st.models.length + ' 個模型'); }); }
+      async function loadModels(quiet) {
+        await run(async () => {
+          st.models = await call('listGeminiModels');
+          if (quiet !== true) say('找到 ' + st.models.length + ' 個模型，請從選單挑選後按「儲存設定」');
+        });
+      }
+      // 打開設定頁時自動讀取模型清單
+      watch(tab, (t) => { if (t === 'settings' && settings.hasGeminiKey && !st.models.length && !busy.value) loadModels(true); });
       async function checkNow() { await run(async () => { st.check = await call('checkConnections'); }); }
 
       boot();
 
       return {
-        tab, booting, bootError, busy, user, courses, settings, savedRubrics, toast,
+        tab, booting, bootError, busy, user, courses, settings, savedRubrics, toast, version, modelOptions,
         g, work, selectedRows, turnedInCount, dlg, cw, st,
         loadWorks, openWork, rubricTotal, shortName, applySavedRubric, applySavedRubricToCreate, saveRubric,
         recalc, selectWhere, stateText, onPick, onDrop, runGrading, saveSheet, openGradeDialog, doWriteGrades,

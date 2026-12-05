@@ -1,0 +1,4 @@
+# clasp（含指令碼 ID 與部署 ID，不進版控）
+gas/.clasp.json
+gas/.deployment-id
+node_modules/

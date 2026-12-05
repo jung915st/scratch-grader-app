@@ -40,23 +40,33 @@
 5. 按「部署」並依畫面授權（Classroom、雲端硬碟、試算表、寄信、連線到外部服務）。
 6. 開啟部署後的網址，建議加入書籤。
 
-### 方法二：使用 clasp（會用命令列的老師）
+### 方法二：在 obsv01 用 clasp 部署（與 GAS-admin-sdk 其他工具相同流程）
+
+clasp 不裝在主機上，透過 `/opt/stacks/netmon/tools/clasp.sh` 在一次性容器內執行，登入憑證在 `~/.clasp-home/`。
 
 ```bash
-npm install -g @google/clasp
-clasp login                       # 以學校帳號登入
-cd gas
-clasp create --type webapp --title "Scratch 線上評分" --rootDir .
-clasp push
-clasp deploy
+git clone https://github.com/jung915st/scratch-grader-app.git
+cd scratch-grader-app/gas
+cp .clasp.json.example .clasp.json        # 填入 Apps Script 專案的指令碼 ID（專案設定頁可看到）
+CLASP_WORKDIR="$PWD" /opt/stacks/netmon/tools/clasp.sh list-deployments
+echo '<網頁應用程式的部署 ID>' > .deployment-id
 ```
 
-> 第一次使用 clasp 需到 <https://script.google.com/home/usersettings> 開啟「Google Apps Script API」。
+```
+修改程式 → node test/run-tests.js → git commit / push 到 GitHub
+obsv01:  tools/deploy.sh            拉取、跑測試、列出將上傳的檔案
+obsv01:  tools/deploy.sh --push     上傳到 Apps Script（「測試部署」網址立即生效）
+obsv01:  tools/deploy.sh --deploy   上傳並把網頁部署更新到新版本（網址不變）
+```
+
+- `.clasp.json`（含指令碼 ID）與 `.deployment-id`（網頁部署 ID）不進版控。
+- `clasp push` 會讓線上專案與本資料夾一致；在線上編輯器直接改的內容要先 `clasp pull` 回來提交，否則會被覆蓋。
+- 網頁應用程式服務的是固定版本，只 `--push` 時正式網址看到的仍是舊版，要 `--deploy` 才會更新。
 
 ## 第一次使用
 
 1. 到 <https://aistudio.google.com/apikey> 以個人或學校帳號建立 Gemini API 金鑰。處理學生作品建議綁定付費方案；免費方案的資料可能被 Google 用於改進產品。
-2. 開啟 App →「設定」→ 貼上金鑰、確認模型（預設 `gemini-3.6-flash`，可按「讀取可用模型」挑選）→ 儲存。
+2. 開啟 App →「設定」→ 貼上金鑰 → 儲存。之後模型清單會自動載入，從下拉選單挑選模型（預設 `gemini-3.6-flash`）再按一次「儲存設定」。
 3. 按「連線檢查」。若 Classroom 顯示「學校網域尚未允許 Classroom API」，請學校 Google 管理員在管理控制台開啟 Classroom 資料存取權限。
 4. 建議先在測試班用「建立作業」→「先存成草稿」確認可以建立。
 
@@ -93,6 +103,9 @@ clasp deploy
 unzip -o 作品.sb3 project.json -d /tmp/sb3
 node tools/test_features.js /tmp/sb3/project.json          # 特徵
 node tools/test_features.js /tmp/sb3/project.json --text   # 給 AI 的虛擬碼
+
+# 後端測試（模擬 Apps Script 服務）
+node gas/test/run-tests.js
 
 # 以假資料預覽前端（需要 vue.global.prod.js）
 npm pack vue@3.5.47 && tar xzf vue-3.5.47.tgz

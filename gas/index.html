@@ -10,7 +10,7 @@
 <body>
 <div id="app" v-cloak>
   <header>
-    <h1>Scratch 線上評分</h1>
+    <h1>Scratch 線上評分</h1><span class="small muted">v{{ version }}</span>
     <nav>
       <button :class="{on: tab==='grade'}" @click="tab='grade'">評分</button>
       <button :class="{on: tab==='create'}" @click="tab='create'">建立作業</button>
@@ -250,10 +250,16 @@
             <input type="password" v-model="st.geminiKey" placeholder="從 Google AI Studio 取得" autocomplete="off">
           </label>
           <label class="field">模型
-            <input type="text" v-model="st.geminiModel" list="model-list" style="width:220px">
-            <datalist id="model-list"><option v-for="m in st.models" :key="m.id" :value="m.id">{{ m.name }}</option></datalist>
+            <select v-if="!st.customModel" v-model="st.geminiModel" style="width:260px">
+              <option v-if="!modelOptions.some((m) => m.id === st.geminiModel)" :value="st.geminiModel">{{ st.geminiModel }}（目前設定）</option>
+              <option v-for="m in modelOptions" :key="m.id" :value="m.id">{{ m.id }}{{ m.name && m.name !== m.id ? '　' + m.name : '' }}</option>
+            </select>
+            <input v-else type="text" v-model="st.geminiModel" style="width:260px" placeholder="例如 gemini-3.6-flash">
           </label>
-          <button class="btn" style="align-self:flex-end" @click="loadModels" :disabled="busy || !settings.hasGeminiKey">讀取可用模型</button>
+          <div style="align-self:flex-end" class="row">
+            <button class="btn" @click="loadModels" :disabled="busy || !settings.hasGeminiKey">{{ st.models.length ? '重新讀取模型' : '讀取可用模型' }}</button>
+            <button class="link small" @click="st.customModel = !st.customModel">{{ st.customModel ? '改用清單選擇' : '自行輸入模型名稱' }}</button>
+          </div>
         </div>
         <p class="small muted">送給 Gemini 的只有量表、積木結構與學生代號，不含姓名與 Email。處理學生作品建議使用付費方案；免費方案的資料可能被 Google 用於改進產品。</p>
       </div>

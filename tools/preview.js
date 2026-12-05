@@ -17,7 +17,7 @@ const DB = {
 };
 const rubric = {criteria:[{name:'角色控制與動作設計',max:20,description:''},{name:'NPC隨機移動與碰撞偵測',max:20,description:''},{name:'計分與計時變數應用',max:20,description:''},{name:'造型切換與條件判斷',max:5,description:''}]};
 const impl = {
-  getBootstrap: () => ({user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses}),
+  getBootstrap: () => ({version:'0.2.0', user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses}),
   getSettings: () => ({hasGeminiKey:true, geminiModel:'gemini-3.6-flash', recordUrl:'', mailSender:'資訊老師', mailSignature:'資訊老師 敬上', mailIncludeScores:true}),
   listSavedRubrics: () => [{title:'六上期中作業-小遊戲', rubric}],
   listCourseWork: (c) => DB.works[c] || [],
@@ -32,7 +32,7 @@ const impl = {
   composeCommentMail: (m, it) => ({subject:'【'+m.title+'】老師的評語', body: it.name+' 你好：\\n\\n'+it.comment}),
   sendComments: (m, items) => items.map(x=>({submissionId:x.submissionId, ok:true})),
   createCourseWork: (s) => s.courseIds.map(id=>({courseId:id, courseName:id, ok:true, link:'#'})),
-  saveSettings: () => impl.getSettings(), listGeminiModels: () => [{id:'gemini-3.6-flash', name:'Gemini 3.6 Flash'}],
+  saveSettings: () => impl.getSettings(), listGeminiModels: () => [{id:'gemini-3.6-flash', name:'Gemini 3.6 Flash'},{id:'gemini-3.5-flash-lite', name:'Gemini 3.5 Flash-Lite'},{id:'gemma-4', name:'Gemma 4'},{id:'gemini-3.6-pro', name:'Gemini 3.6 Pro'}],
   checkConnections: () => ({classroom:{ok:true, courses:2}, gemini:{ok:true, models:5}, mailQuota:1500})
 };
 window.__calls = [];
