@@ -117,8 +117,10 @@
           gradeStatus: '', mailStatus: ''
         };
         if (saved) {
-          r.scores = (saved.scores || []).slice(0, n);
-          while (r.scores.length < n) r.scores.push(null);
+          r.scores = g.rubric.criteria.map((c) => {
+            const v = saved.scoreMap ? saved.scoreMap[c.name] : null;
+            return v === undefined || v === null || isNaN(v) ? null : v;
+          });
           r.total = saved.total; r.finalGrade = saved.finalGrade; r.finalEdited = saved.finalGrade !== null;
           r.comment = saved.comment || ''; r.teacherNote = saved.teacherNote || '';
           r.reasonsText = saved.reasonsText || ''; r.gradeStatus = saved.gradeStatus || ''; r.mailStatus = saved.mailStatus || '';
@@ -212,13 +214,26 @@
       /* 本機檔案 */
       function onPick(ev) { addLocalFiles(ev.target.files); ev.target.value = ''; }
       function onDrop(ev) { g.dragOver = false; addLocalFiles(ev.dataTransfer.files); }
+      /** 依檔名找學生：取符合長度最長的姓名，若有兩人以上同樣符合則視為無法對應 */
+      function matchStudent(base) {
+        let best = [], bestLen = 0;
+        g.rows.forEach((r) => {
+          if (isLocalOnly(r) || !r.name) return;
+          const short = r.name.replace(/^.*號/, '');
+          const hit = base.includes(r.name) ? r.name.length + 100 : (short && base.includes(short) ? short.length : 0);
+          if (!hit) return;
+          if (hit > bestLen) { best = [r]; bestLen = hit; } else if (hit === bestLen) best.push(r);
+        });
+        return best.length === 1 ? best[0] : null;
+      }
+      function isLocalOnly(r) { return String(r.submissionId).startsWith('local-'); }
       function addLocalFiles(fileList) {
         Array.from(fileList).filter((f) => /\.sb3$/i.test(f.name)).forEach((f) => {
           const reader = new FileReader();
           reader.onload = () => {
             const base64 = String(reader.result).split(',')[1];
             const base = f.name.replace(/\.sb3$/i, '');
-            let row = g.rows.find((r) => !r.local && r.name && (base.includes(r.name) || base.includes(r.name.replace(/^.*號/, ''))));
+            let row = matchStudent(base);
             if (!row) {
               row = newRow({ submissionId: 'local-' + f.name, userId: '', name: base, email: '', state: 'LOCAL', late: false, draftGrade: null, assignedGrade: null, files: [], link: '' });
               g.rows.push(row);
@@ -259,6 +274,7 @@
               if (res.grading) {
                 r.scores = res.grading.criteria.map((c) => c.score);
                 r.reasons = res.grading.criteria.map((c) => c.reason);
+                r.reasonsText = '';
                 r.comment = res.grading.comment;
                 r.teacherNote = res.grading.teacherNote;
                 r.model = res.grading.model;
@@ -283,7 +299,7 @@
         return {
           submissionId: r.submissionId, name: r.name, email: r.email, state: stateText(r),
           fileTitle: r.local ? r.local.name : ((r.files.find((f) => f.id === r.fileId) || {}).title || ''),
-          scores: r.scores, reasons: r.reasons, total: r.total, finalGrade: r.finalGrade,
+          scores: r.scores, reasons: r.reasons, reasonsText: r.reasonsText, total: r.total, finalGrade: r.finalGrade,
           comment: r.comment, teacherNote: r.teacherNote, gradeStatus: r.gradeStatus, mailStatus: r.mailStatus
         };
       }
@@ -300,7 +316,7 @@
 
       /* 寫入成績 */
       function openGradeDialog() {
-        const ok = selectedRows.value.filter((r) => !r.local && r.finalGrade !== null && r.finalGrade !== '');
+        const ok = selectedRows.value.filter((r) => !isLocalOnly(r) && r.finalGrade !== null && r.finalGrade !== '');
         dlg.grade = { items: ok, skipped: selectedRows.value.length - ok.length, mode: 'draft' };
       }
       async function doWriteGrades() {
@@ -327,7 +343,7 @@
       /* 寄送評語 */
       async function openMailDialog() {
         const sel = selectedRows.value;
-        const items = sel.filter((r) => !r.local && r.email && r.comment);
+        const items = sel.filter((r) => !isLocalOnly(r) && r.email && r.comment);
         const d = { items, skipped: sel.length - items.length, already: items.filter((r) => r.mailStatus && r.mailStatus.startsWith('已寄')).length, preview: null };
         dlg.mail = d;
         if (items.length) {

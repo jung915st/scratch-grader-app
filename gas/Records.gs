@@ -104,15 +104,42 @@ function recordSheetName_(title, courseName) {
   return name.slice(0, 95);
 }
 
+var RESULT_FIXED_HEAD_ = ['submissionId', '學生', 'Email', '繳交狀態', '檔案'];
+var RESULT_FIXED_TAIL_ = ['量表總分', '最終成績', '給學生的評語', '老師備註', '各項評分理由', '成績寫入', '評語寄送', '更新時間'];
+
+function critHeader_(c) { return c.name + '(' + c.max + ')'; }
+function critNameOf_(h) { return String(h).replace(/\(\d+(\.\d+)?\)$/, ''); }
+
 function resultHeader_(rubric) {
   var crit = (rubric && rubric.criteria) || [];
-  return ['學生', 'Email', '繳交狀態', '檔案']
-    .concat(crit.map(function (c) { return c.name + '(' + c.max + ')'; }))
-    .concat(['量表總分', '最終成績', '給學生的評語', '老師備註', '各項評分理由', '成績寫入', '評語寄送', '更新時間', 'submissionId']);
+  return RESULT_FIXED_HEAD_.concat(crit.map(critHeader_)).concat(RESULT_FIXED_TAIL_);
+}
+
+/** 讀出工作表內容，依「表頭名稱」轉成物件，量表欄位改用準則名稱為鍵。表頭改變時也能正確對應。 */
+function readResultSheet_(sh) {
+  var out = {};
+  if (!sh || sh.getLastRow() < 2) return out;
+  var data = sh.getDataRange().getValues();
+  var header = data[0].map(String);
+  var critCols = [];
+  var a = header.indexOf('檔案'), b = header.indexOf('量表總分');
+  if (a >= 0 && b > a) for (var c = a + 1; c < b; c++) critCols.push(c);
+  var idIdx = header.indexOf('submissionId');
+  if (idIdx < 0) return out;
+  for (var i = 1; i < data.length; i++) {
+    var v = data[i];
+    var id = String(v[idIdx]);
+    if (!id) continue;
+    var rec = { scoreMap: {} };
+    header.forEach(function (h, j) { rec[h] = v[j]; });
+    critCols.forEach(function (j) { rec.scoreMap[critNameOf_(header[j])] = v[j]; });
+    out[id] = rec;
+  }
+  return out;
 }
 
 /**
- * 儲存評分結果（依 submissionId 更新或新增）。
+ * 儲存評分結果（依 submissionId 更新或新增）。整張表依目前量表重寫，量表調整後舊資料依準則名稱保留。
  * @param {Object} meta {courseId, courseName, courseWorkId, title, maxPoints, rubric}
  * @param {Array} rows 前端的列資料
  */
@@ -121,63 +148,76 @@ function saveResults(meta, rows) {
   if (meta.rubric && JSON.stringify(meta.rubric) !== JSON.stringify(cfg.rubric)) cfg = saveAssignmentConfig(meta);
   var ss = getRecordSpreadsheet_();
   var sh = ss.getSheetByName(cfg.sheetName) || ss.insertSheet(cfg.sheetName);
+  var crit = (meta.rubric && meta.rubric.criteria) || [];
   var header = resultHeader_(meta.rubric);
-  sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
-  sh.setFrozenRows(1);
-  var idCol = header.length;
-  sh.getRange(1, idCol, sh.getMaxRows(), 1).setNumberFormat('@');
 
-  var last = sh.getLastRow();
-  var index = {};
-  if (last >= 2) {
-    sh.getRange(2, idCol, last - 1, 1).getValues().forEach(function (v, i) { index[String(v[0])] = i + 2; });
-  }
-  var nCrit = (meta.rubric && meta.rubric.criteria.length) || 0;
+  var records = readResultSheet_(sh);
+  var order = Object.keys(records);
   var now = new Date();
   rows.forEach(function (r) {
-    var scores = [];
-    for (var i = 0; i < nCrit; i++) scores.push(r.scores && r.scores[i] !== null && r.scores[i] !== undefined ? r.scores[i] : '');
+    var id = String(r.submissionId);
     var reasons = (r.reasons || []).map(function (x, i) {
-      return x ? (meta.rubric.criteria[i] ? meta.rubric.criteria[i].name : '') + '：' + x : '';
-    }).filter(String).join('\n');
-    var line = [r.name || '', r.email || '', r.state || '', r.fileTitle || '']
-      .concat(scores)
-      .concat([numOrBlank_(r.total), numOrBlank_(r.finalGrade), r.comment || '', r.teacherNote || '', reasons,
-        r.gradeStatus || '', r.mailStatus || '', now, String(r.submissionId)]);
-    var at = index[String(r.submissionId)];
-    if (at) sh.getRange(at, 1, 1, line.length).setValues([line]);
-    else { sh.appendRow(line); index[String(r.submissionId)] = sh.getLastRow(); }
+      return x ? (crit[i] ? crit[i].name : '') + '：' + x : '';
+    }).filter(String).join('\n') || r.reasonsText || '';
+    var rec = { scoreMap: {} };
+    crit.forEach(function (c, i) {
+      var x = r.scores ? r.scores[i] : null;
+      rec.scoreMap[c.name] = x === null || x === undefined ? '' : x;
+    });
+    rec.submissionId = id; rec['學生'] = r.name || ''; rec['Email'] = r.email || '';
+    rec['繳交狀態'] = r.state || ''; rec['檔案'] = r.fileTitle || '';
+    rec['量表總分'] = numOrBlank_(r.total); rec['最終成績'] = numOrBlank_(r.finalGrade);
+    rec['給學生的評語'] = r.comment || ''; rec['老師備註'] = r.teacherNote || '';
+    rec['各項評分理由'] = reasons; rec['成績寫入'] = r.gradeStatus || ''; rec['評語寄送'] = r.mailStatus || '';
+    rec['更新時間'] = now;
+    if (!records[id]) order.push(id);
+    records[id] = rec;
   });
+
+  var table = [header].concat(order.map(function (id) {
+    var rec = records[id];
+    return header.map(function (h, j) {
+      if (j >= RESULT_FIXED_HEAD_.length && j < header.length - RESULT_FIXED_TAIL_.length) {
+        var v = rec.scoreMap[critNameOf_(h)];
+        return v === undefined ? '' : v;
+      }
+      return rec[h] === undefined ? '' : rec[h];
+    });
+  }));
+
+  sh.clearContents();
+  sh.getRange(1, 1, table.length, 1).setNumberFormat('@'); // submissionId 純文字
+  sh.getRange(1, 1, table.length, header.length).setValues(table);
+  sh.getRange(1, 1, 1, header.length).setFontWeight('bold');
+  sh.setFrozenRows(1);
   return { url: ss.getUrl() + '#gid=' + sh.getSheetId(), saved: rows.length };
 }
 
-/** 讀回先前儲存的結果，讓老師可以接續評分 */
+/** 讀回先前儲存的結果，讓老師可以接續評分。scoreMap 以準則名稱為鍵。 */
 function loadResults(courseId, courseWorkId) {
   var cfg = getAssignmentConfig(courseId, courseWorkId);
   if (!cfg) return { config: null, rows: {} };
   var ss = getRecordSpreadsheet_();
   var sh = ss.getSheetByName(cfg.sheetName);
+  var recs = readResultSheet_(sh);
   var rows = {};
-  if (sh && sh.getLastRow() >= 2) {
-    var data = sh.getDataRange().getValues();
-    var header = data[0];
-    var nCrit = header.length - 4 - 9;
-    for (var i = 1; i < data.length; i++) {
-      var v = data[i];
-      var id = String(v[header.length - 1]);
-      var off = 4 + nCrit;
-      rows[id] = {
-        scores: v.slice(4, off).map(function (x) { return x === '' ? null : Number(x); }),
-        total: v[off] === '' ? null : Number(v[off]),
-        finalGrade: v[off + 1] === '' ? null : Number(v[off + 1]),
-        comment: v[off + 2],
-        teacherNote: v[off + 3],
-        reasonsText: v[off + 4],
-        gradeStatus: v[off + 5],
-        mailStatus: v[off + 6]
-      };
-    }
-  }
+  Object.keys(recs).forEach(function (id) {
+    var v = recs[id];
+    var scoreMap = {};
+    Object.keys(v.scoreMap).forEach(function (k) {
+      scoreMap[k] = v.scoreMap[k] === '' ? null : Number(v.scoreMap[k]);
+    });
+    rows[id] = {
+      scoreMap: scoreMap,
+      total: v['量表總分'] === '' || v['量表總分'] === undefined ? null : Number(v['量表總分']),
+      finalGrade: v['最終成績'] === '' || v['最終成績'] === undefined ? null : Number(v['最終成績']),
+      comment: v['給學生的評語'] || '',
+      teacherNote: v['老師備註'] || '',
+      reasonsText: v['各項評分理由'] || '',
+      gradeStatus: v['成績寫入'] || '',
+      mailStatus: v['評語寄送'] || ''
+    };
+  });
   return {
     config: cfg,
     url: sh ? ss.getUrl() + '#gid=' + sh.getSheetId() : ss.getUrl(),
