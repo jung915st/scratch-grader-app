@@ -1,7 +1,8 @@
 /**
- * 程式說明文件（.docx 或 Google 文件）讀取與格式檢查。
+ * 程式說明文件（.docx、.odt 或 Google 文件）讀取與格式檢查。
  *
- * 1. parseDocxXml()：解析 word/document.xml，整理出段落、表格、圖片位置與文字方塊（純 JS，可在 Node 測試）。
+ * 1. parseDocxXml() / parseOdtXml()：解析 word/document.xml 或 ODT 的 content.xml，
+ *    整理出段落、表格、圖片位置與文字方塊（純 JS，可在 Node 測試）。
  * 2. analyzeDocument()：依競賽「程式說明文件」範本（國小遊戲組／國小動畫組）找出各欄位內容，
  *    檢查是否填寫、有沒有流程圖、是否照抄【範例】，結果給老師看，也一併交給 Gemini 評分。
  */
@@ -49,10 +50,10 @@ function loadAndAnalyzeDoc_(req) {
   } else {
     return null;
   }
-  if (/\.(doc|odt|rtf|pages|pdf)$/i.test(name || '')) {
-    throw new Error('說明文件「' + name + '」不是 .docx，無法讀取，請學生另存為 .docx 或 Google 文件');
+  if (/\.(doc|rtf|pages|pdf)$/i.test(name || '')) {
+    throw new Error('說明文件「' + name + '」不是 .docx 或 .odt，無法讀取，請學生另存為 .docx、.odt 或 Google 文件');
   }
-  var parsed = readDocxBlob_(blob);
+  var parsed = readDocPackage_(blob);
   var analysis = analyzeDocument(parsed);
   analysis.fileName = name;
   var images = [], skipped = 0;
@@ -65,22 +66,30 @@ function loadAndAnalyzeDoc_(req) {
   return { analysis: analysis, images: images, skippedImages: skipped };
 }
 
-function readDocxBlob_(blob) {
+/** 讀取 .docx 或 .odt（兩者都是 zip） */
+function readDocPackage_(blob) {
   blob.setContentType('application/zip');
   var files;
   try {
     files = Utilities.unzip(blob);
   } catch (e) {
-    throw new Error('說明文件無法解壓縮，可能不是 .docx：' + e.message);
+    throw new Error('說明文件無法解壓縮，可能不是 .docx 或 .odt：' + e.message);
   }
   var byName = {};
   files.forEach(function (f) { byName[String(f.getName()).replace(/^\/+/, '')] = f; });
-  var doc = byName['word/document.xml'];
-  if (!doc) throw new Error('說明文件中找不到 word/document.xml，可能不是 Word 文件');
-  var relsFile = byName['word/_rels/document.xml.rels'];
-  var parsed = parseDocxXml(doc.getDataAsString('UTF-8'), relsFile ? parseDocxRels(relsFile.getDataAsString('UTF-8')) : {});
+  var parsed, resolve;
+  if (byName['word/document.xml']) {
+    var relsFile = byName['word/_rels/document.xml.rels'];
+    parsed = parseDocxXml(byName['word/document.xml'].getDataAsString('UTF-8'), relsFile ? parseDocxRels(relsFile.getDataAsString('UTF-8')) : {});
+    resolve = resolveDocxPath_;
+  } else if (byName['content.xml']) {
+    parsed = parseOdtXml(byName['content.xml'].getDataAsString('UTF-8'));
+    resolve = function (t) { return String(t).replace(/^\.?\//, ''); };
+  } else {
+    throw new Error('說明文件中找不到內文，可能不是 Word（.docx）或 ODF（.odt）文件');
+  }
   parsed.images.forEach(function (img) {
-    var b = img.target ? byName[resolveDocxPath_(img.target)] : null;
+    var b = img.target ? byName[resolve(img.target)] : null;
     img.blob = b || null;
     img.size = b ? b.getBytes().length : 0;
   });
@@ -201,6 +210,101 @@ function parseDocxXml(xml, rels) {
         add('[圖' + images.length + ']');
         break;
       case 'wps:wsp': case 'v:rect': case 'v:roundrect': case 'v:oval':
+        if (!close) shapes++;
+        break;
+    }
+  }
+  return { blocks: blocks, images: images, shapes: shapes };
+}
+
+/**
+ * 解析 ODF 文字文件的 content.xml，輸出格式與 parseDocxXml() 相同。
+ * 圖片的 target 是套件內路徑（例如 Pictures/xxx.png）。
+ */
+function parseOdtXml(xml) {
+  var blocks = [], images = [], shapes = 0;
+  var tables = [], paras = [];
+  var skip = 0;
+  var re = /<(\/?)([A-Za-z][\w.-]*(?::[\w.-]+)?)((?:"[^"]*"|'[^']*'|[^'">])*)>|([^<]+)/g;
+  var m;
+  var SKIP = { 'office:annotation': 1, 'text:tracked-changes': 1, 'svg:title': 1, 'svg:desc': 1, 'office:forms': 1, 'text:sequence-decls': 1, 'office:automatic-styles': 1, 'office:font-face-decls': 1, 'office:scripts': 1 };
+
+  function emit(text) {
+    if (tables.length) {
+      var t = tables[tables.length - 1];
+      if (t.cell) t.cell.push(text);
+    } else {
+      blocks.push({ type: 'p', text: text });
+    }
+  }
+  function add(s) { if (paras.length) paras[paras.length - 1].text += s; }
+
+  while ((m = re.exec(xml))) {
+    if (m[4] !== undefined) {
+      if (!skip) add(decodeXml_(m[4]));
+      continue;
+    }
+    var close = m[1] === '/', tag = m[2], attrs = m[3] || '';
+    var selfClose = /\/\s*$/.test(attrs);
+    if (SKIP[tag]) {
+      if (!selfClose) skip += close ? -1 : 1;
+      if (skip < 0) skip = 0;
+      continue;
+    }
+    if (skip) continue;
+    switch (tag) {
+      case 'text:p': case 'text:h':
+        if (selfClose) { if (!close) { if (paras.length) paras[paras.length - 1].box.push(''); else emit(''); } break; }
+        if (!close) { paras.push({ text: '', box: [] }); break; }
+        var p = paras.pop();
+        if (!p) break;
+        var text = p.text + (p.box.length ? ' 〔圖形文字：' + p.box.filter(String).join(' → ') + '〕' : '');
+        if (paras.length) { if (text.trim()) paras[paras.length - 1].box.push(text.trim()); }
+        else emit(text);
+        break;
+      case 'text:s':
+        if (!close) add(new Array((parseInt(attr_(attrs, 'text:c'), 10) || 1) + 1).join(' '));
+        break;
+      case 'text:tab':
+        if (!close) add('\t');
+        break;
+      case 'text:line-break':
+        if (!close) add('\n');
+        break;
+      case 'table:table':
+        if (selfClose) break;
+        if (!close) { tables.push({ rows: [], row: null, cell: null }); break; }
+        var tb = tables.pop();
+        if (!tb) break;
+        if (tables.length) renderTable_(tb.rows).forEach(emit);
+        else blocks.push({ type: 'table', rows: tb.rows });
+        break;
+      case 'table:table-row':
+        if (!tables.length || selfClose) break;
+        if (!close) tables[tables.length - 1].row = [];
+        else { var t1 = tables[tables.length - 1]; if (t1.row) t1.rows.push(t1.row); t1.row = null; }
+        break;
+      case 'table:table-cell': case 'table:covered-table-cell':
+        if (!tables.length) break;
+        var t2 = tables[tables.length - 1];
+        if (tag === 'table:covered-table-cell') {
+          // 合併儲存格被蓋住的部分：保留空格，讓欄位位置與 .docx 一致
+          if (!close && t2.row) t2.row.push('');
+          break;
+        }
+        if (selfClose) { if (!close && t2.row) t2.row.push(''); break; }
+        if (!close) t2.cell = [];
+        else { if (t2.row && t2.cell) t2.row.push(t2.cell.join('\n').replace(/\s+$/, '')); t2.cell = null; }
+        break;
+      case 'draw:image':
+        if (close) break;
+        var href = attr_(attrs, 'xlink:href');
+        if (!href || /^https?:/i.test(href)) break;
+        images.push({ n: images.length + 1, rid: href, target: href });
+        if (paras.length) add('[圖' + images.length + ']');
+        else emit('[圖' + images.length + ']');
+        break;
+      case 'draw:custom-shape': case 'draw:rect': case 'draw:ellipse': case 'draw:polygon':
         if (!close) shapes++;
         break;
     }
@@ -541,5 +645,5 @@ function docPromptText_(doc) {
 
 /* Node 測試用匯出（Apps Script 中 module 未定義，不影響） */
 if (typeof module !== 'undefined') {
-  module.exports = { parseDocxXml: parseDocxXml, parseDocxRels: parseDocxRels, analyzeDocument: analyzeDocument, docCheckSummary: docCheckSummary };
+  module.exports = { parseDocxXml: parseDocxXml, parseOdtXml: parseOdtXml, parseDocxRels: parseDocxRels, analyzeDocument: analyzeDocument, docCheckSummary: docCheckSummary };
 }

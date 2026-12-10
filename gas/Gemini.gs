@@ -97,7 +97,9 @@ function buildUserPrompt_(features, rubric, label, extra, doc, docError) {
   var useDoc = hasDocCriteria_(rubric);
   var crit = rubric.criteria.map(function (c, i) {
     var tag = useDoc ? (isDocCriterion_(c) ? '〔說明文件〕' : '〔程式〕') : '';
-    return (i + 1) + '. ' + tag + c.name + '（滿分 ' + c.max + '）' + (c.description ? '：' + c.description : '');
+    var lv = levelsText_(c);
+    return (i + 1) + '. ' + tag + c.name + '（滿分 ' + c.max + '）' + (c.description ? '：' + c.description : '') +
+      (lv ? '\n   等級：' + lv + '／未填寫或未製作 0' : '');
   }).join('\n');
   var out = [
     '# 作業：' + (rubric.title || ''),

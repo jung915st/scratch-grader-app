@@ -48,7 +48,7 @@ function listCourseWork(courseId) {
 /**
  * 一次在多個班級建立同一份作業。
  * @param {Object} spec {courseIds[], title, description, maxPoints, dueDate:'YYYY-MM-DD', dueTime:'HH:MM',
- *                       publish:boolean, rubric, rubricInDescription:boolean, links:[url]}
+ *                       publish:boolean, rubric, rubricInDescription:boolean, classroomRubric:boolean, links:[url]}
  */
 function createCourseWork(spec) {
   if (!spec.title) throw new Error('請輸入作業標題');
@@ -95,7 +95,17 @@ function createCourseWork(spec) {
         rubric: spec.rubric || null
       };
       saveAssignmentConfig(cfg);
-      return { courseId: courseId, courseName: cfg.courseName, ok: true, id: w.id, link: w.alternateLink, state: w.state };
+      var out = { courseId: courseId, courseName: cfg.courseName, ok: true, id: w.id, link: w.alternateLink, state: w.state };
+      if (spec.rubric && spec.classroomRubric) {
+        try {
+          createClassroomRubric(courseId, w.id, spec.rubric);
+          out.rubric = 'ok';
+        } catch (e2) {
+          out.rubric = 'failed';
+          out.rubricError = e2.message;
+        }
+      }
+      return out;
     } catch (e) {
       return { courseId: courseId, courseName: nameOf[courseId] || courseId, ok: false, error: friendlyError_(e) };
     }
@@ -187,6 +197,48 @@ function returnSubmission_(courseId, courseWorkId, id) {
     if (/argument|parameter/i.test(e.message)) api['return'](courseId, courseWorkId, id);
     else throw e;
   }
+}
+
+/**
+ * 在 Classroom 作業上建立評分量表（只限本 App 建立的作業）。
+ * 先用正式版 API；若因授權被拒，再以 Preview 版本重試（Preview 版放寬了授權限制，
+ * 但需要 Apps Script 的 Cloud 專案已加入 Google Workspace Developer Preview Program）。
+ */
+function createClassroomRubric(courseId, courseWorkId, rubric) {
+  validateRubric_(rubric);
+  var url = 'https://classroom.googleapis.com/v1/courses/' + encodeURIComponent(courseId) +
+    '/courseWork/' + encodeURIComponent(courseWorkId) + '/rubrics';
+  var payload = JSON.stringify({ criteria: toClassroomCriteria_(rubric) });
+  var last = '';
+  var versions = ['', 'V1_20260316_PREVIEW'];
+  for (var i = 0; i < versions.length; i++) {
+    var res = UrlFetchApp.fetch(url + (versions[i] ? '?previewVersion=' + versions[i] : ''), {
+      method: 'post',
+      contentType: 'application/json',
+      headers: versions[i]
+        ? { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Goog-Visibilities': 'DEVELOPER_PREVIEW' }
+        : { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+      payload: payload,
+      muteHttpExceptions: true
+    });
+    var code = res.getResponseCode();
+    if (code === 200) return { ok: true, id: JSON.parse(res.getContentText()).id };
+    last = 'HTTP ' + code + '：' + res.getContentText().slice(0, 300);
+    if (code !== 403) break;
+  }
+  throw new Error(rubricError_(last));
+}
+
+function rubricError_(msg) {
+  if (/already|ALREADY_EXISTS/i.test(msg)) return '這份作業已經有評分量表了';
+  if (/ProjectPermissionDenied|Developer Console project|OAuth client/i.test(msg)) {
+    return '只能為本 App 建立的作業新增評分量表（' + msg + '）';
+  }
+  if (/HTTP 403/.test(msg)) {
+    return '學校帳號沒有用 API 建立評分量表的權限（可能需要 Education Plus 或 Teaching and Learning 授權）。' +
+      '可以在 Classroom 網頁手動建立一次，之後用「重複使用評分量表」套用到其他作業。原始訊息：' + msg;
+  }
+  return '建立評分量表失敗：' + msg;
 }
 
 /* ---------- 工具 ---------- */
