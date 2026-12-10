@@ -5,7 +5,7 @@
  * 名稱不以底線結尾的函式；以底線結尾的函式為內部使用，前端無法呼叫。
  */
 
-const APP_VERSION = '0.4.1';
+const APP_VERSION = '0.4.2';
 
 function doGet() {
   return HtmlService.createTemplateFromFile('index')

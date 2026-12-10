@@ -254,7 +254,7 @@
         </div>
         <rubric-editor :rubric="cw.rubric"></rubric-editor>
         <label style="display:block;margin-top:8px"><input type="checkbox" v-model="cw.rubricInDescription"> 把評分標準附在作業說明中給學生看</label>
-        <label style="display:block;margin-top:4px"><input type="checkbox" v-model="cw.classroomRubric"> 同時在 Classroom 作業上建立評分量表（各等級分數取區間上限；學校帳號沒有權限時作業仍會建立，只是沒有量表）</label>
+        <label style="display:block;margin-top:4px"><input type="checkbox" v-model="cw.classroomRubric"> 同時在 Classroom 作業上建立評分量表（<b>學校帳號未授權</b>，預設不勾；需 Education Plus 或 Teaching and Learning 授權。可在 Classroom 手動建立一次後用「重複使用評分量表」套用）</label>
       </div>
       <div class="card">
         <div class="row">
