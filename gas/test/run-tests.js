@@ -457,6 +457,12 @@ test('建立 Classroom 評分量表：授權被拒時改用 Preview 版重試，
   assert.strictEqual(hdrs[0]['X-Goog-Visibilities'], undefined);
   assert.strictEqual(hdrs[1]['X-Goog-Visibilities'], 'DEVELOPER_PREVIEW');
   assert.strictEqual(env.lastFetch.body.criteria.length, 6);
+  // 正式版 403、Preview 版 404（專案未加入預覽計畫）：錯誤以正式版為準
+  env.fetchReply = (url) => (url.includes('previewVersion')
+    ? { getResponseCode: () => 404, getContentText: () => '{"error":{"code":404,"message":"Method not found.","status":"NOT_FOUND"}}' }
+    : { getResponseCode: () => 403, getContentText: () => '{"error":{"code":403,"message":"The caller does not have permission","status":"PERMISSION_DENIED"}}' });
+  assert.throws(() => env.fn('createClassroomRubric')('c1', 'w1', rubric), (e) =>
+    /沒有用 API 建立評分量表的權限/.test(e.message) && /PERMISSION_DENIED/.test(e.message) && /未加入 Developer Preview Program/.test(e.message));
   env.fetchReply = () => ({ getResponseCode: () => 200, getContentText: () => '{"id":"r1"}' });
   assert.strictEqual(env.fn('createClassroomRubric')('c1', 'w1', rubric).id, 'r1');
 });
