@@ -58,7 +58,7 @@ function createCourseWork(spec) {
   var description = spec.description || '';
   if (spec.rubric && spec.rubricInDescription) {
     description += (description ? '\n\n' : '') + '【評分標準】\n' + spec.rubric.criteria.map(function (c, i) {
-      return (i + 1) + '. ' + c.name + '（' + c.max + ' 分）' + (c.description ? '：' + c.description : '');
+      return (i + 1) + '. ' + (c.target === 'doc' ? '［說明文件］' : '') + c.name + '（' + c.max + ' 分）' + (c.description ? '：' + c.description : '');
     }).join('\n');
   }
 
@@ -127,10 +127,12 @@ function listSubmissions(courseId, courseWorkId) {
       var who = roster[sub.userId] || { name: sub.userId, email: '' };
       var atts = (sub.assignmentSubmission && sub.assignmentSubmission.attachments) || [];
       var files = atts.filter(function (a) { return a.driveFile; }).map(function (a) {
-        return { id: a.driveFile.id, title: a.driveFile.title || '', link: a.driveFile.alternateLink || '' };
+        var title = a.driveFile.title || '', link = a.driveFile.alternateLink || '';
+        return { id: a.driveFile.id, title: title, link: link, kind: attachmentKind_(title, link) };
       });
-      // .sb3 檔排前面
-      files.sort(function (a, b) { return isSb3_(b.title) - isSb3_(a.title); });
+      // .sb3 檔排前面，其次是說明文件
+      var rank = { sb3: 0, doc: 1, other: 2 };
+      files.sort(function (a, b) { return rank[a.kind] - rank[b.kind]; });
       out.push({
         submissionId: sub.id,
         userId: sub.userId,
@@ -188,10 +190,6 @@ function returnSubmission_(courseId, courseWorkId, id) {
 }
 
 /* ---------- 工具 ---------- */
-
-function isSb3_(title) {
-  return /\.sb3$/i.test(String(title).trim()) ? 1 : 0;
-}
 
 function tzOffset_() {
   return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'XXX'); // 例如 +08:00

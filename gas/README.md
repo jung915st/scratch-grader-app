@@ -5,6 +5,7 @@
 - **建立作業**：同一份作業一次建立到多個 Classroom 班級，可附上評分標準。
 - **讀取作品**：自動列出學生繳交的 .sb3（直接對應學生，不用比對檔名），也可拖放本機檔案。
 - **AI 評分**：程式先擷取積木特徵與虛擬碼，再交給 Gemini 依量表逐項給分並寫評語；老師可在表格中修改。
+- **程式說明文件評分**：讀取學生一併繳交的 .docx（或 Google 文件），依競賽範本（國小遊戲組、國小動畫組）檢查各欄是否填寫、流程圖、是否照抄【範例】，再與作品一起交給 Gemini 評分、寫評語。
 - **評分紀錄**：自動在雲端硬碟建立「Scratch 線上評分紀錄」試算表，每份作業一個工作表。
 - **成績回寫**：寫入草稿成績，或寫入正式成績並發還。
 - **評語寄送**：以 Email 寄到學生的學校信箱（Classroom API 不支援私人留言）。
@@ -18,6 +19,7 @@
 | 量表分數 | Classroom 內建評分量表的各項分數 API 只能讀不能寫，App 只寫入總分；各項分數記錄在試算表與信件中。 |
 | Cloud 專案 | 建立作業後**不要更換**本指令碼的 Google Cloud 專案（專案設定 → Google Cloud Platform 專案）。換了之後，舊作業會失去寫入成績的權限。 |
 | AI 判斷 | AI 只能看積木結構，不會實際執行作品。成績預設先寫草稿，請老師確認後再發還。 |
+| 說明文件格式 | 支援 .docx 與 Google 文件；舊版 .doc、.odt、.pdf 無法讀取（會在「詳細」顯示原因，文件準則請老師自行評分）。圖片支援 PNG／JPG／GIF／WebP，每份最多附 6 張給 AI。 |
 
 ## 安裝（約 10 分鐘）
 
@@ -30,7 +32,7 @@
    | 類型 | 檔名（編輯器中輸入的名稱） | 來源檔 |
    | --- | --- | --- |
    | 資訊清單 | appsscript.json | `appsscript.json`（整個取代） |
-   | 指令碼 | Code、Settings、Features、Gemini、Classroom、Records、Mail | 對應的 `.gs` 檔 |
+   | 指令碼 | Code、Settings、Features、Docs、Gemini、Classroom、Records、Mail | 對應的 `.gs` 檔 |
    | HTML | index、styles、app.js | `index.html`、`styles.html`、`app.js.html` |
 
    預設的 `程式碼.gs` 可刪除或改名為 Code。
@@ -79,6 +81,16 @@ obsv01:  tools/deploy.sh --deploy   上傳並把網頁部署更新到新版本�
 5. **寫入 Classroom 成績**：先選「只寫入草稿成績」，到 Classroom 檢查後，再選「寫入正式成績並發還」。
 6. **寄送評語**：預覽第一封信後確認寄出。寄信額度依學校帳號而定，「連線檢查」會顯示今日剩餘額度。
 
+## 程式說明文件評分
+
+1. 評分量表展開編輯 →「加入程式說明文件評分」按「遊戲組」或「動畫組」，會加入 4 項準則（各 5 分，共 20 分），「評分對象」為「說明文件」。分數與說明都可以改，也可以把任何準則的評分對象改成說明文件。
+2. 學生繳交的 .sb3 與 .docx 會自動分別對應到「程式」與「文件」欄；附件不只一個時可用下拉選單改選。本機檔案可一起拖放，檔名含學生姓名就會對應。
+3. 按「AI 評分」後，「詳細」會列出說明文件檢查結果（組別、題目、各欄是否填寫、任務與規則數、流程圖、未填底線、字數、與【範例】相似度），試算表也會多一欄「說明文件檢查」。
+4. 沒有繳交說明文件的學生，文件準則為 0 分；只交說明文件沒交 .sb3 的，程式準則為 0 分。
+5. 送給 Gemini 前會把文件文字中出現的該生姓名換成「○○」。文件中其他人名（例如組員）與圖片（流程圖、截圖）內的文字不會遮蔽，圖片會原樣送出。
+
+建議在作業說明中提醒學生：「請上傳 .sb3 作品檔，以及用範本填寫的程式說明文件（.docx）」，並把上方表格填好、不要改寫【範例】。
+
 ## 給其他老師使用
 
 其他老師請在 Apps Script 專案「總覽」頁按「建立副本」，用自己的帳號部署並設定自己的 Gemini 金鑰。設定與評分紀錄存在各自的帳號中，不會互相影響；每份副本只能寫回自己建立的作業成績。
@@ -89,6 +101,7 @@ obsv01:  tools/deploy.sh --deploy   上傳並把網頁部署更新到新版本�
 | --- | --- |
 | `Code.gs` | 網頁入口、單一學生的分析與評分 |
 | `Features.gs` | .sb3 積木特徵擷取與虛擬碼（純 JS，可用 `node tools/test_features.js` 測試） |
+| `Docs.gs` | 程式說明文件讀取與範本欄位檢查（純 JS，可用 `node tools/test_doc.js` 測試） |
 | `Gemini.gs` | Gemini API 呼叫、提示詞、結果整理 |
 | `Classroom.gs` | 班級、作業、繳交、成績回寫與發還 |
 | `Records.gs` | 評分紀錄試算表 |
@@ -103,6 +116,10 @@ obsv01:  tools/deploy.sh --deploy   上傳並把網頁部署更新到新版本�
 unzip -o 作品.sb3 project.json -d /tmp/sb3
 node tools/test_features.js /tmp/sb3/project.json          # 特徵
 node tools/test_features.js /tmp/sb3/project.json --text   # 給 AI 的虛擬碼
+
+# 檢查說明文件分析（--text 看全文、--prompt 看給 AI 的內容、--example 把範本的【範例】當作學生作品）
+node tools/test_doc.js 程式說明文件.docx
+node tools/test_doc.js 程式說明文件.docx --example --prompt
 
 # 後端測試（模擬 Apps Script 服務）
 node gas/test/run-tests.js
