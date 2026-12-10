@@ -447,11 +447,15 @@ test('Classroom 評分量表格式：每級分數取上限且不重複，沒有�
 test('建立 Classroom 評分量表：授權被拒時改用 Preview 版重試，錯誤訊息說明替代做法', () => {
   const env = makeEnv();
   const urls = [];
+  const hdrs = [];
+  env.ctx.UrlFetchApp.fetch = (url, o) => { env.lastFetch = { url, body: JSON.parse(o.payload) }; hdrs.push(o.headers); return env.fetchReply(url, o); };
   env.fetchReply = (url) => { urls.push(url); return { getResponseCode: () => 403, getContentText: () => '{"error":{"status":"PERMISSION_DENIED"}}' }; };
   const rubric = env.fn('listRubricPresets')()[0].rubric;
   assert.throws(() => env.fn('createClassroomRubric')('c1', 'w1', rubric), /重複使用評分量表/);
   assert.strictEqual(urls.length, 2);
   assert.ok(urls[1].endsWith('?previewVersion=V1_20260316_PREVIEW'));
+  assert.strictEqual(hdrs[0]['X-Goog-Visibilities'], undefined);
+  assert.strictEqual(hdrs[1]['X-Goog-Visibilities'], 'DEVELOPER_PREVIEW');
   assert.strictEqual(env.lastFetch.body.criteria.length, 6);
   env.fetchReply = () => ({ getResponseCode: () => 200, getContentText: () => '{"id":"r1"}' });
   assert.strictEqual(env.fn('createClassroomRubric')('c1', 'w1', rubric).id, 'r1');

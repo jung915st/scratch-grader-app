@@ -201,7 +201,8 @@ function returnSubmission_(courseId, courseWorkId, id) {
 
 /**
  * 在 Classroom 作業上建立評分量表（只限本 App 建立的作業）。
- * 先用正式版 API；若因授權被拒，再以 Preview 版本重試（Preview 版放寬了授權限制）。
+ * 先用正式版 API；若因授權被拒，再以 Preview 版本重試（Preview 版放寬了授權限制，
+ * 但需要 Apps Script 的 Cloud 專案已加入 Google Workspace Developer Preview Program）。
  */
 function createClassroomRubric(courseId, courseWorkId, rubric) {
   validateRubric_(rubric);
@@ -214,7 +215,9 @@ function createClassroomRubric(courseId, courseWorkId, rubric) {
     var res = UrlFetchApp.fetch(url + (versions[i] ? '?previewVersion=' + versions[i] : ''), {
       method: 'post',
       contentType: 'application/json',
-      headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+      headers: versions[i]
+        ? { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Goog-Visibilities': 'DEVELOPER_PREVIEW' }
+        : { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
       payload: payload,
       muteHttpExceptions: true
     });
