@@ -209,7 +209,7 @@ function createClassroomRubric(courseId, courseWorkId, rubric) {
   var url = 'https://classroom.googleapis.com/v1/courses/' + encodeURIComponent(courseId) +
     '/courseWork/' + encodeURIComponent(courseWorkId) + '/rubrics';
   var payload = JSON.stringify({ criteria: toClassroomCriteria_(rubric) });
-  var last = '';
+  var errors = [];
   var versions = ['', 'V1_20260316_PREVIEW'];
   for (var i = 0; i < versions.length; i++) {
     var res = UrlFetchApp.fetch(url + (versions[i] ? '?previewVersion=' + versions[i] : ''), {
@@ -223,14 +223,29 @@ function createClassroomRubric(courseId, courseWorkId, rubric) {
     });
     var code = res.getResponseCode();
     if (code === 200) return { ok: true, id: JSON.parse(res.getContentText()).id };
-    last = 'HTTP ' + code + '：' + res.getContentText().slice(0, 300);
+    errors.push('HTTP ' + code + '：' + compactApiError_(res.getContentText()));
     if (code !== 403) break;
   }
-  throw new Error(rubricError_(last));
+  // 以正式版的錯誤為準；Preview 版在專案未加入 Developer Preview Program 時會回「Method not found」
+  var msg = rubricError_(errors[0]);
+  if (errors.length > 1) msg += '（Preview 版重試：' + (/Method not found/i.test(errors[1]) ? '專案未加入 Developer Preview Program，無法使用' : errors[1]) + '）';
+  throw new Error(msg);
+}
+
+/** Google API 錯誤 JSON → 「狀態 訊息」 */
+function compactApiError_(text) {
+  try {
+    var e = JSON.parse(text).error;
+    if (e) return [e.status, e.message].filter(Boolean).join(' ');
+  } catch (x) { /* 不是 JSON */ }
+  return String(text).slice(0, 300);
 }
 
 function rubricError_(msg) {
   if (/already|ALREADY_EXISTS/i.test(msg)) return '這份作業已經有評分量表了';
+  if (/Method not found/i.test(msg)) {
+    return 'Classroom 評分量表 API 對這個 Apps Script 專案不開放（' + msg + '）。請在 Classroom 網頁手動建立一次量表，之後用「重複使用評分量表」套用到其他作業';
+  }
   if (/ProjectPermissionDenied|Developer Console project|OAuth client/i.test(msg)) {
     return '只能為本 App 建立的作業新增評分量表（' + msg + '）';
   }
