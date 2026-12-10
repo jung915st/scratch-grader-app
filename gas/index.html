@@ -65,6 +65,7 @@
             </select>
             <button class="btn" @click="g.showRubric=!g.showRubric">{{ g.showRubric ? '收合' : '展開編輯' }}</button>
             <button class="btn" @click="saveRubric" :disabled="busy">儲存量表</button>
+            <button v-if="work.byApp" class="btn" @click="createClassroomRubricNow" :disabled="busy" title="把目前的量表建立到 Classroom 作業上">建立到 Classroom</button>
           </div>
         </div>
         <div class="small muted">
@@ -86,9 +87,9 @@
         </div>
 
         <div class="drop" :class="{over: g.dragOver}" @dragover.prevent="g.dragOver=true" @dragleave="g.dragOver=false" @drop.prevent="onDrop">
-          拖放本機 .sb3 作品檔或 .docx 說明文件到這裡，或
-          <label class="link" style="cursor:pointer">選擇檔案<input type="file" accept=".sb3,.docx" multiple hidden @change="onPick"></label>
-          <span class="small">（檔名含學生姓名會自動對應；對應不到的會新增為「本機」列，同檔名的 .sb3 與 .docx 放在同一列，可評分與記錄，但不能寫回成績或寄信）</span>
+          拖放本機 .sb3 作品檔或 .docx／.odt 說明文件到這裡，或
+          <label class="link" style="cursor:pointer">選擇檔案<input type="file" accept=".sb3,.docx,.odt" multiple hidden @change="onPick"></label>
+          <span class="small">（檔名含學生姓名會自動對應；對應不到的會新增為「本機」列，同檔名的作品檔與說明文件放在同一列，可評分與記錄，但不能寫回成績或寄信）</span>
         </div>
 
         <div class="row" style="margin:12px 0">
@@ -232,6 +233,10 @@
         <label class="field" style="margin-top:8px">說明
           <textarea v-model="cw.description" rows="4" placeholder="題目說明、繳交方式（請上傳 .sb3 檔）"></textarea>
         </label>
+        <div v-if="cw.rubric.criteria.some((c) => c.target==='doc') && !/說明文件/.test(cw.description)" class="small" style="color:var(--warn);margin-top:4px">
+          量表有「說明文件」項目，記得在說明中請學生一併上傳程式說明文件（.docx 或 .odt）。
+          <button class="link small" @click="cw.description += '\n請一併上傳依範本填寫的程式說明文件（.docx 或 .odt）。'">加入這句</button>
+        </div>
         <label class="field" style="margin-top:8px">參考連結（每行一個，選填）
           <textarea v-model="cw.linksText" rows="2" placeholder="https://"></textarea>
         </label>
@@ -249,6 +254,7 @@
         </div>
         <rubric-editor :rubric="cw.rubric"></rubric-editor>
         <label style="display:block;margin-top:8px"><input type="checkbox" v-model="cw.rubricInDescription"> 把評分標準附在作業說明中給學生看</label>
+        <label style="display:block;margin-top:4px"><input type="checkbox" v-model="cw.classroomRubric"> 同時在 Classroom 作業上建立評分量表（各等級分數取區間上限；學校帳號沒有權限時作業仍會建立，只是沒有量表）</label>
       </div>
       <div class="card">
         <div class="row">
@@ -263,6 +269,8 @@
             {{ r.courseName }}
             <a v-if="r.link" :href="r.link" target="_blank" class="small">開啟</a>
             <span v-if="r.error" class="small" style="color:var(--bad)">{{ r.error }}</span>
+            <span v-if="r.rubric==='ok'" class="badge ok">已建立評分量表</span>
+            <span v-if="r.rubric==='failed'" class="small" style="color:var(--warn)">評分量表未建立：{{ r.rubricError }}</span>
           </div>
         </div>
       </div>
@@ -367,19 +375,29 @@
           </select>
         </td>
         <td><input type="number" min="1" v-model.number="c.max"></td>
-        <td><textarea v-model="c.description" rows="2" style="width:100%"></textarea></td>
+        <td>
+          <textarea v-model="c.description" rows="2" style="width:100%"></textarea>
+          <div v-if="levelsSummary(c)" class="small muted">等級：{{ levelsSummary(c) }}
+            <button class="link small" @click="c.levels = null">移除等級</button></div>
+        </td>
         <td><button class="link" @click="rubric.criteria.splice(i,1)">刪除</button></td>
       </tr>
     </tbody>
   </table>
   <div class="row" style="margin-top:6px">
     <button class="btn" @click="rubric.criteria.push({name:'', max:10, description:'', target:'program'})">新增準則</button>
-    <span class="muted small">加入程式說明文件評分：</span>
-    <button class="btn" @click="addDocPreset('game')">遊戲組（4 項 20 分）</button>
-    <button class="btn" @click="addDocPreset('animation')">動畫組（4 項 20 分）</button>
+    <select v-if="presets.length" @change="applyPreset($event)">
+      <option value="">載入貓咪盃評分規準…</option>
+      <optgroup label="完整量表（說明文件 15＋作品 85＝100 分）">
+        <option v-for="p in presets" :key="'f'+p.id" :value="'full:' + p.id">{{ p.title }}</option>
+      </optgroup>
+      <optgroup label="只加入說明文件項目（15 分）">
+        <option v-for="p in presets" :key="'d'+p.id" :value="'doc:' + p.id">{{ p.group }}：說明文件</option>
+      </optgroup>
+    </select>
   </div>
   <div v-if="hasDoc" class="small muted" style="margin-top:6px">
-    「說明文件」準則會讀取學生繳交的 .docx 或 Google 文件，依競賽範本檢查各欄是否填寫、流程圖與是否照抄範例，再交給 AI 評分；沒有繳交說明文件的學生，這些準則為 0 分。
+    「說明文件」準則會讀取學生繳交的 .docx、.odt 或 Google 文件，依競賽範本檢查各欄是否填寫、流程圖與是否照抄範例，再交給 AI 評分；沒有繳交說明文件的學生，這些準則為 0 分。
   </div>
 </script>
 

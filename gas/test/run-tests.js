@@ -45,11 +45,12 @@ function makeEnv() {
     SpreadsheetApp: { create: () => ss, openById: () => ss },
     UrlFetchApp: { fetch: (url, o) => { env.lastFetch = { url, body: o.payload ? JSON.parse(o.payload) : null }; return env.fetchReply(url, o); } },
     Utilities: { formatDate: () => '+08:00', sleep: () => {} },
+    ScriptApp: { getOAuthToken: () => 'tok' },
     Session: { getScriptTimeZone: () => 'Asia/Taipei' },
     MailApp: { getRemainingDailyQuota: () => 100, sendEmail: (m) => env.sent.push(m) }
   };
   vm.createContext(ctx);
-  for (const f of ['Features', 'Docs', 'Settings', 'Gemini', 'Classroom', 'Records', 'Mail', 'Code']) {
+  for (const f of ['Features', 'Docs', 'Presets', 'Settings', 'Gemini', 'Classroom', 'Records', 'Mail', 'Code']) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f + '.gs'), 'utf8'), ctx, { filename: f + '.gs' });
   }
   env.ctx = ctx; env.props = props;
@@ -410,6 +411,86 @@ test('評分紀錄：說明文件準則與檢查結果寫入並讀回', () => {
   const res = JSON.parse(JSON.stringify(env.fn('loadResults')('1', '2')));
   assert.deepStrictEqual(res.rows.s1.scoreMap, { 角色控制: 15, 目標與任務規則: 4 });
   assert.strictEqual(res.rows.s1.docCheck, '✓題目 ✗流程圖');
+});
+
+/* ---------- 貓咪盃預設量表 ---------- */
+test('貓咪盃量表：4 組各 100 分、說明文件 15 分、等級區間連續', () => {
+  const env = makeEnv();
+  const presets = JSON.parse(JSON.stringify(env.fn('listRubricPresets')()));
+  assert.strictEqual(presets.length, 4);
+  presets.forEach((p) => {
+    const crit = p.rubric.criteria;
+    const sum = (list) => list.reduce((a, c) => a + c.max, 0);
+    assert.strictEqual(sum(crit), 100, p.title);
+    assert.strictEqual(sum(crit.filter((c) => c.target === 'doc')), 15, p.title);
+    env.fn('validateRubric_')(p.rubric);
+    crit.forEach((c) => {
+      assert.strictEqual(c.levels[0].max, c.max, c.name);
+      assert.strictEqual(c.levels[c.levels.length - 1].max, 0);
+      for (let i = 0; i + 2 < c.levels.length; i++) assert.strictEqual(c.levels[i].min, c.levels[i + 1].max + 1, c.name + ' 等級 ' + i);
+      assert.ok(c.levels.every((l) => l.description), c.name);
+    });
+  });
+});
+
+test('Classroom 評分量表格式：每級分數取上限且不重複，沒有等級的準則自動產生', () => {
+  const env = makeEnv();
+  const game = env.fn('listRubricPresets')().find((p) => p.id === 'cat-es-game');
+  const out = JSON.parse(JSON.stringify(env.fn('toClassroomCriteria_')({ criteria: game.rubric.criteria.concat([{ name: '自訂', max: 10 }]) })));
+  assert.strictEqual(out[0].title, '［說明文件］遊戲目標說明');
+  assert.deepStrictEqual(out[1].levels.map((l) => l.points), [10, 8, 6, 4, 2, 0]);
+  assert.strictEqual(out[1].levels[0].title, '極優（9–10 分）');
+  assert.deepStrictEqual(out[6].levels.map((l) => l.points), [10, 8, 6, 4, 2, 0]);
+  out.forEach((c) => assert.strictEqual(new Set(c.levels.map((l) => l.points)).size, c.levels.length));
+});
+
+test('建立 Classroom 評分量表：授權被拒時改用 Preview 版重試，錯誤訊息說明替代做法', () => {
+  const env = makeEnv();
+  const urls = [];
+  env.fetchReply = (url) => { urls.push(url); return { getResponseCode: () => 403, getContentText: () => '{"error":{"status":"PERMISSION_DENIED"}}' }; };
+  const rubric = env.fn('listRubricPresets')()[0].rubric;
+  assert.throws(() => env.fn('createClassroomRubric')('c1', 'w1', rubric), /重複使用評分量表/);
+  assert.strictEqual(urls.length, 2);
+  assert.ok(urls[1].endsWith('?previewVersion=V1_20260316_PREVIEW'));
+  assert.strictEqual(env.lastFetch.body.criteria.length, 6);
+  env.fetchReply = () => ({ getResponseCode: () => 200, getContentText: () => '{"id":"r1"}' });
+  assert.strictEqual(env.fn('createClassroomRubric')('c1', 'w1', rubric).id, 'r1');
+});
+
+test('量表有等級時，提示詞列出等級分數；滿分改過就不列', () => {
+  const env = makeEnv();
+  env.props.GEMINI_API_KEY = 'k';
+  env.fetchReply = okReply({ criteria: [], comment: 'c', teacherNote: '' });
+  const crit = JSON.parse(JSON.stringify(env.fn('listRubricPresets')()[1].rubric.criteria));
+  env.fn('gradeWithGemini_')(env.fn('extractFeatures')(fixtureProject()), { title: 't', criteria: crit }, 'S01', '', null);
+  let prompt = env.lastFetch.body.contents[0].parts[0].text;
+  assert.ok(prompt.includes('等級：極優 9–10：規則與任務高度連貫'), prompt.slice(0, 600));
+  crit[1].max = 20;
+  env.fn('gradeWithGemini_')(env.fn('extractFeatures')(fixtureProject()), { title: 't', criteria: crit }, 'S01', '', null);
+  prompt = env.lastFetch.body.contents[0].parts[0].text;
+  assert.ok(!prompt.includes('極優 9–10'));
+});
+
+test('ODT 說明文件：段落、表格、合併儲存格、空白、圖片、文字方塊', () => {
+  const env = makeEnv();
+  const T = (t) => '<text:p text:style-name="P1">' + t + '</text:p>';
+  const xml = '<?xml version="1.0"?><office:document-content><office:automatic-styles><style:style/></office:automatic-styles><office:body><office:text>' +
+    T('組別：□國小遊戲　■國小動畫') +
+    '<table:table><table:table-row><table:table-cell table:number-columns-spanned="2">' + T('題目:<text:s/>小貓的一天') + '</table:table-cell><table:covered-table-cell/></table:table-row>' +
+    '<table:table-row><table:table-cell>' + T('任務一') + '</table:table-cell><table:table-cell>' + T('小貓從家裡出發<text:line-break/>走到公園遇到小狗，兩個一起玩球，最後回家。') + '</table:table-cell>' +
+    '<table:table-cell>' + T('<draw:frame><draw:image xlink:href="Pictures/a.png"/></draw:frame>') + '</table:table-cell></table:table-row></table:table>' +
+    T('<draw:custom-shape><text:p>開始</text:p><text:p>結束</text:p></draw:custom-shape>流程') +
+    '<office:annotation>' + T('老師註解') + '</office:annotation></office:text></office:body></office:document-content>';
+  const r = JSON.parse(JSON.stringify(env.fn('parseOdtXml')(xml)));
+  assert.strictEqual(r.blocks[0].text, '組別：□國小遊戲　■國小動畫');
+  assert.deepStrictEqual(r.blocks[1].rows, [['題目: 小貓的一天', ''], ['任務一', '小貓從家裡出發\n走到公園遇到小狗，兩個一起玩球，最後回家。', '[圖1]']]);
+  assert.strictEqual(r.images[0].target, 'Pictures/a.png');
+  assert.strictEqual(r.blocks[2].text, '流程 〔圖形文字：開始 → 結束〕');
+  assert.strictEqual(r.shapes, 1);
+  assert.ok(!JSON.stringify(r).includes('老師註解'));
+  const a = env.fn('analyzeDocument')(r);
+  assert.strictEqual(a.type, 'animation');
+  assert.strictEqual(a.title, '小貓的一天');
 });
 
 console.log('\n' + passed + ' passed' + (process.exitCode ? ', some FAILED' : ''));

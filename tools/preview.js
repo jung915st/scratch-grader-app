@@ -6,6 +6,7 @@ const dir = path.join(__dirname, '..', 'gas');
 const [vuePath, outPath] = process.argv.slice(2);
 let html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
 const mock = `<script>
+${fs.readFileSync(path.join(dir, 'Presets.gs'), 'utf8').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')}
 const DB = {
   courses: [{id:'c1', name:'6年1班', section:'', link:'#'}, {id:'c2', name:'6年2班', section:'', link:'#'}],
   works: {c1: [
@@ -17,7 +18,8 @@ const DB = {
 };
 const rubric = {criteria:[{name:'角色控制與動作設計',max:20,description:''},{name:'NPC隨機移動與碰撞偵測',max:20,description:''},{name:'計分與計時變數應用',max:20,description:''},{name:'造型切換與條件判斷',max:5,description:''}]};
 const impl = {
-  getBootstrap: () => ({version:'0.3.0', user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses}),
+  getBootstrap: () => ({version:'0.4.0', user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses, presets: listRubricPresets()}),
+  createClassroomRubric: () => ({ok:true, id:'r1'}),
   getSettings: () => ({hasGeminiKey:true, geminiModel:'gemini-3.6-flash', recordUrl:'', mailSender:'資訊老師', mailSignature:'資訊老師 敬上', mailIncludeScores:true}),
   listSavedRubrics: () => [{title:'六上期中作業-小遊戲', rubric}],
   listCourseWork: (c) => DB.works[c] || [],
@@ -36,7 +38,7 @@ const impl = {
   writeGrades: (c, w, items) => items.map(x=>({submissionId:x.submissionId, ok:true})),
   composeCommentMail: (m, it) => ({subject:'【'+m.title+'】老師的評語', body: it.name+' 你好：\\n\\n'+it.comment}),
   sendComments: (m, items) => items.map(x=>({submissionId:x.submissionId, ok:true})),
-  createCourseWork: (s) => s.courseIds.map(id=>({courseId:id, courseName:id, ok:true, link:'#'})),
+  createCourseWork: (s) => s.courseIds.map((id,i)=>({courseId:id, courseName:id, ok:true, link:'#', rubric: s.classroomRubric ? (i ? 'failed' : 'ok') : undefined, rubricError: '學校帳號沒有用 API 建立評分量表的權限'})),
   saveSettings: () => impl.getSettings(), listGeminiModels: () => [{id:'gemini-3.6-flash', name:'Gemini 3.6 Flash'},{id:'gemini-3.5-flash-lite', name:'Gemini 3.5 Flash-Lite'},{id:'gemma-4', name:'Gemma 4'},{id:'gemini-3.6-pro', name:'Gemini 3.6 Pro'}],
   checkConnections: () => ({classroom:{ok:true, courses:2}, gemini:{ok:true, models:5}, mailQuota:1500})
 };

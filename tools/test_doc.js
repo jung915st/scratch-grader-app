@@ -1,4 +1,4 @@
-// 用法：node tools/test_doc.js <說明文件.docx> [--text|--prompt] [--example]
+// 用法：node tools/test_doc.js <說明文件.docx 或 .odt> [--text|--prompt] [--example]
 // 在 Node 中載入 gas/Docs.gs，輸出程式說明文件的欄位與檢查結果（需要系統有 unzip 指令）。
 const fs = require('fs');
 const path = require('path');
@@ -9,9 +9,11 @@ const ctx = { module: { exports: {} } };
 vm.createContext(ctx);
 vm.runInContext(src, ctx);
 const file = process.argv[2];
-const read = (name) => { try { return execFileSync('unzip', ['-p', file, name], { encoding: 'utf8', maxBuffer: 64 << 20 }); } catch (e) { return ''; } };
+const read = (name) => { try { return execFileSync('unzip', ['-p', file, name], { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { return ''; } };
 const D = ctx.module.exports;
-const parsed = D.parseDocxXml(read('word/document.xml'), D.parseDocxRels(read('word/_rels/document.xml.rels')));
+const isOdt = !read('word/document.xml');
+const parsed = isOdt ? D.parseOdtXml(read('content.xml'))
+  : D.parseDocxXml(read('word/document.xml'), D.parseDocxRels(read('word/_rels/document.xml.rels')));
 // --example：只分析【範例】之後的內容（把範例當成學生作品，用來檢查欄位擷取）
 if (process.argv.includes('--example')) {
   const i = parsed.blocks.findIndex((b) => b.type === 'p' && /^\s*【\s*範\s*例\s*】\s*$/.test(b.text));

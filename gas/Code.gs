@@ -5,7 +5,7 @@
  * 名稱不以底線結尾的函式；以底線結尾的函式為內部使用，前端無法呼叫。
  */
 
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 
 function doGet() {
   return HtmlService.createTemplateFromFile('index')
@@ -26,7 +26,8 @@ function getBootstrap() {
     version: APP_VERSION,
     user: Session.getActiveUser().getEmail(),
     settings: getSettings(),
-    courses: listCourses()
+    courses: listCourses(),
+    presets: listRubricPresets()
   };
 }
 

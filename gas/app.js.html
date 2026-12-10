@@ -27,39 +27,43 @@
   }
   function emptyRubric() { return { criteria: [{ name: '', max: 20, description: '' }] }; }
 
-  /** 程式說明文件評分準則（依競賽範本：國小遊戲組、國小動畫組），等級對應 非常傑出／傑出／達標／接近達標／待加強 */
-  const DOC_PRESETS = {
-    game: [
-      { name: '目標與任務規則', max: 5, target: 'doc', description: '寫出玩家目標；任務與規則成對，說明操作方式（按鍵／滑鼠）、得分扣分與過關條件。5 目標清楚且 2 組以上任務規則都具體／4 大致具體，少數缺操作或條件／3 有寫但多處籠統／2 只寫目標或只有 1 組／1 幾乎空白；空白或照抄範例 0' },
-      { name: '測試與修正', max: 5, target: 'doc', description: '勾選並說明開發時做過的測試：原本的問題、怎麼修改、為什麼要改。5 兩項以上且三點都寫到／4 兩項但部分缺原因／3 一項寫完整／2 只有「測試很多次」等空話／1 只勾選沒說明' },
-      { name: '玩家說明與創意', max: 5, target: 'doc', description: '具體寫出最有創意的設計；說明書（趣味性、互動性、內容豐富）讓沒玩過的人看得懂怎麼玩、好玩在哪。5 具體且吸引人／4 大致清楚／3 有寫但籠統／2 只寫一兩句／1 幾乎空白' },
-      { name: '文件完整與一致', max: 5, target: 'doc', description: '依範本填寫：勾選組別、寫題目、沒有留下空白底線，語句通順；說明的功能（按鍵、計分、計時、任務數）與 Scratch 作品一致。5 完整且一致／4 小缺漏／3 有缺欄或少數不一致／2 多處缺漏／1 大多空白或與作品不符' }
-    ],
-    animation: [
-      { name: '敘事設計', max: 5, target: 'doc', description: '每個任務都有開始、經過、結果，寫出角色動作、場景變化、音效或特效。5 三個任務都完整生動／4 完整但部分簡略／3 有寫但較簡單／2 只完成 1–2 個任務／1 幾乎空白；空白或照抄範例 0' },
-      { name: '動畫流程圖', max: 5, target: 'doc', description: '每個任務都有流程圖，有開始與結束、步驟順序清楚、與敘事一致。5 三個都完整且一致／4 大致完整／3 有圖但步驟過少或與敘事不太一致／2 缺 1–2 個任務的流程圖／1 幾乎沒有' },
-      { name: '故事主題與創意', max: 5, target: 'doc', description: '題目明確，三個任務串成一個完整故事，有自己的想法（不是照抄範例）。5 主題鮮明有創意／4 連貫／3 有主題但任務之間連結弱／2 片段零散／1 看不出主題' },
-      { name: '文件完整與一致', max: 5, target: 'doc', description: '依範本填寫：勾選組別、寫題目、表格沒有空格，語句通順；描述的角色、場景、動作與音效和 Scratch 作品一致。5 完整且一致／4 小缺漏／3 有缺欄或少數不一致／2 多處缺漏／1 大多空白或與作品不符' }
-    ]
-  };
+  /** 預設量表（貓咪盃評分規準），開機時由後端 listRubricPresets() 載入 */
+  const PRESETS = ref([]);
 
   const RubricEditor = {
     props: ['rubric'],
     template: '#rubric-editor',
     computed: {
-      hasDoc() { return this.rubric.criteria.some((c) => c.target === 'doc'); }
+      hasDoc() { return this.rubric.criteria.some((c) => c.target === 'doc'); },
+      presets() { return PRESETS.value; }
     },
     methods: {
-      /** 加入說明文件準則：先移除空白列與已有的同名準則，不重複加入 */
-      addDocPreset(kind) {
+      /** 「full:id」換成完整量表；「doc:id」只加入該組的說明文件準則（不重複加入同名準則） */
+      applyPreset(ev) {
+        const [mode, id] = String(ev.target.value).split(':');
+        ev.target.value = '';
+        const p = PRESETS.value.find((x) => x.id === id);
+        if (!p) return;
         const list = this.rubric.criteria;
-        for (let i = list.length - 1; i >= 0; i--) if (!list[i].name) list.splice(i, 1);
-        const have = new Set(list.map((c) => c.name));
-        DOC_PRESETS[kind].forEach((c) => { if (!have.has(c.name)) list.push({ ...c }); });
+        const copy = (c) => JSON.parse(JSON.stringify(c));
+        if (mode === 'full') {
+          const filled = list.filter((c) => c.name).length;
+          if (filled && !confirm('以「' + p.title + '」取代目前的 ' + filled + ' 項準則？')) return;
+          list.splice(0, list.length, ...p.rubric.criteria.map(copy));
+        } else {
+          for (let i = list.length - 1; i >= 0; i--) if (!list[i].name) list.splice(i, 1);
+          const have = new Set(list.map((c) => c.name));
+          p.rubric.criteria.filter((c) => c.target === 'doc' && !have.has(c.name)).forEach((c) => list.push(copy(c)));
+        }
+      },
+      levelsSummary(c) {
+        if (!c.levels || !c.levels.length) return '';
+        if (Number(c.levels[0].max) !== Number(c.max)) return '滿分已修改，等級分數不再套用';
+        return c.levels.map((l) => l.title + ' ' + (l.min === l.max ? l.max : l.min + '–' + l.max)).join('／');
       }
     }
   };
-  function isDocFile(f) { return f.kind === 'doc' || /\.docx$/i.test(f.title || ''); }
+  function isDocFile(f) { return f.kind === 'doc' || /\.(docx|odt)$/i.test(f.title || ''); }
 
   const app = createApp({
     setup() {
@@ -98,7 +102,7 @@
       const cw = reactive({
         courseIds: [], title: '', description: '請將完成的 Scratch 作品「下載到你的電腦」後，以 .sb3 檔上傳繳交。',
         maxPoints: 100, dueDate: '', dueTime: '23:59', linksText: '',
-        rubric: sampleRubric(), rubricInDescription: true, publish: false, results: []
+        rubric: sampleRubric(), rubricInDescription: true, classroomRubric: true, publish: false, results: []
       });
 
       /* ---------- 設定頁狀態 ---------- */
@@ -120,6 +124,7 @@
         try {
           const b = await call('getBootstrap');
           user.value = b.user; courses.value = b.courses; version.value = b.version || '';
+          PRESETS.value = b.presets || [];
           applySettings(b.settings);
           call('listSavedRubrics').then((r) => { savedRubrics.value = r; }).catch(() => {});
         } catch (e) {
@@ -220,6 +225,16 @@
         });
       }
 
+      /** 在 Classroom 上為目前的作業建立評分量表（只限 App 建立的作業） */
+      async function createClassroomRubricNow() {
+        await run(async () => {
+          checkRubric(g.rubric);
+          if (!confirm('在 Classroom 作業「' + work.value.title + '」建立 ' + g.rubric.criteria.length + ' 項準則的評分量表？學生會看到這份量表。')) return;
+          await call('createClassroomRubric', g.courseId, g.workId, g.rubric);
+          say('已在 Classroom 建立評分量表');
+        });
+      }
+
       function checkRubric(r) {
         if (!r.criteria.length) throw new Error('量表至少要有一個準則');
         r.criteria.forEach((c) => { if (!c.name || !(c.max > 0)) throw new Error('每個準則都要有名稱與滿分'); });
@@ -271,12 +286,12 @@
       function hasFile(r) { return !!(r.fileId || r.local || r.docFileId || r.localDoc); }
       /** 本機 .sb3 與 .docx：檔名含學生姓名就對應到該生；對應不到時，同檔名（不含副檔名）的 .sb3 與 .docx 放在同一列 */
       function addLocalFiles(fileList) {
-        Array.from(fileList).filter((f) => /\.(sb3|docx)$/i.test(f.name)).forEach((f) => {
+        Array.from(fileList).filter((f) => /\.(sb3|docx|odt)$/i.test(f.name)).forEach((f) => {
           const reader = new FileReader();
           reader.onload = () => {
             const base64 = String(reader.result).split(',')[1];
-            const isDoc = /\.docx$/i.test(f.name);
-            const base = f.name.replace(/\.(sb3|docx)$/i, '');
+            const isDoc = /\.(docx|odt)$/i.test(f.name);
+            const base = f.name.replace(/\.(sb3|docx|odt)$/i, '');
             let row = matchStudent(base) || g.rows.find((r) => isLocalOnly(r) && r.name === base);
             if (!row) {
               row = newRow({ submissionId: 'local-' + base, userId: '', name: base, email: '', state: 'LOCAL', late: false, draftGrade: null, assignedGrade: null, files: [], link: '' });
@@ -445,11 +460,13 @@
           cw.results = await call('createCourseWork', {
             courseIds: cw.courseIds, title: cw.title.trim(), description: cw.description,
             maxPoints: cw.maxPoints, dueDate: cw.dueDate, dueTime: cw.dueTime, publish: cw.publish,
-            rubric: cw.rubric, rubricInDescription: cw.rubricInDescription,
+            rubric: cw.rubric, rubricInDescription: cw.rubricInDescription, classroomRubric: cw.classroomRubric,
             links: cw.linksText.split('\n').map((s) => s.trim()).filter(Boolean)
           });
           const ok = cw.results.filter((r) => r.ok).length;
-          say('已建立 ' + ok + ' 個班級的作業' + (ok < cw.results.length ? '，有失敗項目' : ''), ok < cw.results.length);
+          const rubricFail = cw.results.filter((r) => r.rubric === 'failed').length;
+          say('已建立 ' + ok + ' 個班級的作業' + (ok < cw.results.length ? '，有失敗項目' : '') +
+            (rubricFail ? '；' + rubricFail + ' 個班級的評分量表沒有建立（見下方原因）' : ''), ok < cw.results.length || rubricFail > 0);
           savedRubrics.value = await call('listSavedRubrics');
           applySettings(await call('getSettings'));
         });
@@ -486,7 +503,7 @@
       return {
         tab, booting, bootError, busy, user, courses, settings, savedRubrics, toast, version, modelOptions,
         g, work, selectedRows, hasDocCriteria, turnedInCount, dlg, cw, st, fileTitle,
-        loadWorks, openWork, rubricTotal, shortName, applySavedRubric, applySavedRubricToCreate, saveRubric,
+        loadWorks, openWork, rubricTotal, createClassroomRubricNow, shortName, applySavedRubric, applySavedRubricToCreate, saveRubric,
         recalc, selectWhere, stateText, onPick, onDrop, runGrading, saveSheet, openGradeDialog, doWriteGrades,
         openMailDialog, doSendMail, createWork, saveSettingsNow, clearKey, loadModels, checkNow, sampleRubric
       };
