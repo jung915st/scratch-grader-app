@@ -86,9 +86,9 @@
         </div>
 
         <div class="drop" :class="{over: g.dragOver}" @dragover.prevent="g.dragOver=true" @dragleave="g.dragOver=false" @drop.prevent="onDrop">
-          拖放本機 .sb3 檔到這裡，或
-          <label class="link" style="cursor:pointer">選擇檔案<input type="file" accept=".sb3" multiple hidden @change="onPick"></label>
-          <span class="small">（檔名含學生姓名會自動對應；對應不到的會新增為「本機」列，可評分與記錄，但不能寫回成績或寄信）</span>
+          拖放本機 .sb3 作品檔或 .docx 說明文件到這裡，或
+          <label class="link" style="cursor:pointer">選擇檔案<input type="file" accept=".sb3,.docx" multiple hidden @change="onPick"></label>
+          <span class="small">（檔名含學生姓名會自動對應；對應不到的會新增為「本機」列，同檔名的 .sb3 與 .docx 放在同一列，可評分與記錄，但不能寫回成績或寄信）</span>
         </div>
 
         <div class="row" style="margin:12px 0">
@@ -117,7 +117,7 @@
               <th style="width:28px"></th>
               <th>學生</th>
               <th>作品檔</th>
-              <th v-for="(c,i) in g.rubric.criteria" :key="'h'+i" :title="c.name">{{ shortName(c.name) }}<br><span class="muted">/{{ c.max }}</span></th>
+              <th v-for="(c,i) in g.rubric.criteria" :key="'h'+i" :title="(c.target==='doc' ? '說明文件：' : '') + c.name"><span v-if="c.target==='doc'" class="badge doc">文件</span>{{ shortName(c.name) }}<br><span class="muted">/{{ c.max }}</span></th>
               <th>總分</th>
               <th>最終成績</th>
               <th>給學生的評語</th>
@@ -132,15 +132,33 @@
                   <div>{{ r.name }}</div>
                   <div class="small muted">{{ stateText(r) }}</div>
                 </td>
-                <td class="small">
-                  <template v-if="r.local"><span class="badge info">本機</span> {{ r.local.name }}</template>
-                  <template v-else-if="r.files.length">
-                    <select v-if="r.files.length>1" v-model="r.fileId" style="max-width:160px">
-                      <option v-for="f in r.files" :key="f.id" :value="f.id">{{ f.title }}</option>
-                    </select>
-                    <a v-else :href="r.files[0].link" target="_blank">{{ r.files[0].title }}</a>
-                  </template>
-                  <span v-else class="muted">沒有附件</span>
+                <td class="small files">
+                  <div>
+                    <span v-if="hasDocCriteria || r.docFileId || r.localDoc" class="muted">程式 </span>
+                    <template v-if="r.local"><span class="badge info">本機</span> {{ r.local.name }}</template>
+                    <template v-else-if="r.files.length">
+                      <select v-if="r.files.length>1" v-model="r.fileId" style="max-width:160px">
+                        <option value="">（不評作品檔）</option>
+                        <option v-for="f in r.files" :key="f.id" :value="f.id">{{ f.title }}</option>
+                      </select>
+                      <a v-else-if="r.fileId" :href="r.files[0].link" target="_blank">{{ r.files[0].title }}</a>
+                      <span v-else class="muted">沒有 .sb3</span>
+                    </template>
+                    <span v-else class="muted">沒有附件</span>
+                  </div>
+                  <div v-if="hasDocCriteria || r.docFileId || r.localDoc">
+                    <span class="muted">文件 </span>
+                    <template v-if="r.localDoc"><span class="badge info">本機</span> {{ r.localDoc.name }}</template>
+                    <template v-else-if="r.files.length">
+                      <select v-if="r.files.length>1" v-model="r.docFileId" style="max-width:160px">
+                        <option value="">（沒有說明文件）</option>
+                        <option v-for="f in r.files" :key="f.id" :value="f.id">{{ f.title }}</option>
+                      </select>
+                      <a v-else-if="r.docFileId" :href="r.files[0].link" target="_blank">{{ r.files[0].title }}</a>
+                      <span v-else class="muted">沒有說明文件</span>
+                    </template>
+                    <span v-else class="muted">沒有說明文件</span>
+                  </div>
                 </td>
                 <td v-for="(c,i) in g.rubric.criteria" :key="'s'+i" class="num">
                   <input type="number" min="0" :max="c.max" v-model.number="r.scores[i]" @input="recalc(r)">
@@ -175,6 +193,15 @@
                     倒數計時 {{ r.overview.countdown ? '有' : '無' }}
                     <template v-if="r.overview.emptySprites.length">；沒有程式的角色：{{ r.overview.emptySprites.join('、') }}</template>
                   </div>
+                  <div v-if="r.docError" class="notice bad">說明文件無法讀取：{{ r.docError }}</div>
+                  <div v-if="r.doc">
+                    <b>說明文件檢查</b>：{{ r.doc.typeLabel || '組別不明' }}<template v-if="r.doc.title">《{{ r.doc.title }}》</template>，
+                    {{ r.doc.stats.chars }} 字、圖片 {{ r.doc.stats.images }} 張<template v-if="r.doc.images">（已附給 AI {{ r.doc.images }} 張）</template>
+                    <ul class="doc-checks">
+                      <li v-for="(c,i) in r.doc.checks" :key="i" :class="c.ok ? 'ok' : 'bad'">{{ c.ok ? '✓' : '✗' }} {{ c.label }}：{{ c.detail }}</li>
+                    </ul>
+                  </div>
+                  <div v-else-if="r.docCheck"><b>說明文件檢查</b>：{{ r.docCheck }}</div>
                   <div v-if="r.model" class="muted">評分模型：{{ r.model }}</div>
                 </td>
               </tr>
@@ -261,7 +288,7 @@
             <button class="link small" @click="st.customModel = !st.customModel">{{ st.customModel ? '改用清單選擇' : '自行輸入模型名稱' }}</button>
           </div>
         </div>
-        <p class="small muted">送給 Gemini 的只有量表、積木結構與學生代號，不含姓名與 Email。處理學生作品建議使用付費方案；免費方案的資料可能被 Google 用於改進產品。</p>
+        <p class="small muted">送給 Gemini 的只有量表、積木結構、說明文件內容與學生代號，不含姓名與 Email（說明文件中出現的該生姓名會換成「○○」）。處理學生作品建議使用付費方案；免費方案的資料可能被 Google 用於改進產品。</p>
       </div>
       <div class="card">
         <h2>寄送評語</h2>
@@ -329,17 +356,31 @@
 
 <script type="text/x-template" id="rubric-editor">
   <table class="grid rubric-table" style="margin-top:8px">
-    <thead><tr><th style="width:28%">準則名稱</th><th style="width:90px">滿分</th><th>評分說明（等級、要看的功能）</th><th style="width:60px"></th></tr></thead>
+    <thead><tr><th style="width:24%">準則名稱</th><th style="width:110px">評分對象</th><th style="width:90px">滿分</th><th>評分說明（等級、要看的功能）</th><th style="width:60px"></th></tr></thead>
     <tbody>
       <tr v-for="(c,i) in rubric.criteria" :key="i">
         <td><input type="text" v-model="c.name"></td>
+        <td>
+          <select :value="c.target || 'program'" @change="c.target = $event.target.value">
+            <option value="program">Scratch 程式</option>
+            <option value="doc">說明文件</option>
+          </select>
+        </td>
         <td><input type="number" min="1" v-model.number="c.max"></td>
         <td><textarea v-model="c.description" rows="2" style="width:100%"></textarea></td>
         <td><button class="link" @click="rubric.criteria.splice(i,1)">刪除</button></td>
       </tr>
     </tbody>
   </table>
-  <button class="btn" style="margin-top:6px" @click="rubric.criteria.push({name:'', max:10, description:''})">新增準則</button>
+  <div class="row" style="margin-top:6px">
+    <button class="btn" @click="rubric.criteria.push({name:'', max:10, description:'', target:'program'})">新增準則</button>
+    <span class="muted small">加入程式說明文件評分：</span>
+    <button class="btn" @click="addDocPreset('game')">遊戲組（4 項 20 分）</button>
+    <button class="btn" @click="addDocPreset('animation')">動畫組（4 項 20 分）</button>
+  </div>
+  <div v-if="hasDoc" class="small muted" style="margin-top:6px">
+    「說明文件」準則會讀取學生繳交的 .docx 或 Google 文件，依競賽範本檢查各欄是否填寫、流程圖與是否照抄範例，再交給 AI 評分；沒有繳交說明文件的學生，這些準則為 0 分。
+  </div>
 </script>
 
 <?!= include('app.js') ?>

@@ -13,17 +13,22 @@ const DB = {
     {id:'w0', title:'六上期中作業-小遊戲', description:'', state:'PUBLISHED', maxPoints:100, due:'2026-11-29 23:59', link:'#', byApp:false}]},
   subs: ['6年一班01號王小明','6年一班02號陳小華','6年一班03號林小美','6年一班04號張小強'].map((n,i)=>({
     submissionId:'s'+i, userId:'u'+i, name:n, email:'s'+i+'@school.example', state: i===3?'CREATED':'TURNED_IN', late:i===2,
-    draftGrade:null, assignedGrade:null, files: i===3?[]:[{id:'f'+i, title:'作品'+i+'.sb3', link:'#'}], link:'#'}))
+    draftGrade:null, assignedGrade:null, files: i===3?[]:[{id:'f'+i, title:'作品'+i+'.sb3', link:'#', kind:'sb3'}].concat(i<2?[{id:'d'+i, title:'程式說明文件'+i+'.docx', link:'#', kind:'doc'}]:[]), link:'#'}))
 };
 const rubric = {criteria:[{name:'角色控制與動作設計',max:20,description:''},{name:'NPC隨機移動與碰撞偵測',max:20,description:''},{name:'計分與計時變數應用',max:20,description:''},{name:'造型切換與條件判斷',max:5,description:''}]};
 const impl = {
-  getBootstrap: () => ({version:'0.2.0', user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses}),
+  getBootstrap: () => ({version:'0.3.0', user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses}),
   getSettings: () => ({hasGeminiKey:true, geminiModel:'gemini-3.6-flash', recordUrl:'', mailSender:'資訊老師', mailSignature:'資訊老師 敬上', mailIncludeScores:true}),
   listSavedRubrics: () => [{title:'六上期中作業-小遊戲', rubric}],
   listCourseWork: (c) => DB.works[c] || [],
   listSubmissions: () => DB.subs,
   loadResults: (c, w) => ({config: w==='w1' ? {rubric} : null, url:'https://docs.google.com/x', rows:{}}),
   analyzeAndGrade: (req) => ({overview:{sprites:6, backdrops:2, blocks:134, scripts:26, variables:['分數','時間'], keys:['space'], mouse:true, touching:['貓→球'], countdown:true, emptySprites:[]},
+    doc: req.docFileId ? {fileName:'程式說明文件.docx', type:'game', typeLabel:'國小遊戲', title:'接水果大作戰', images:0, skippedImages:0,
+      stats:{chars:356, blanks:2, images:0, shapes:0, exampleSimilarity:0.05, hasExample:true},
+      checks:[{label:'組別',ok:true,detail:'國小遊戲'},{label:'題目',ok:true,detail:'接水果大作戰'},{label:'任務與規則',ok:true,detail:'任務 2 個、規則 2 個'},{label:'測試與修正',ok:false,detail:'沒有說明'},{label:'未填空格',ok:false,detail:'還有 2 處底線空格'}],
+      summary:'✓組別（國小遊戲） ✓題目（接水果大作戰） ✓任務與規則（任務 2 個、規則 2 個） ✗測試與修正（沒有說明） ✗未填空格（還有 2 處底線空格）'} : null,
+    docError: '',
     grading: {criteria: req.rubric.criteria.map((c,i)=>({name:c.name, max:c.max, score: Math.max(1, c.max - 3*i), reason:'看到 '+c.name+' 相關積木'})),
       comment:'你的遊戲用滑鼠控制獨角獸，動作很順暢，倒數計時也做得很完整！可以試著在碰到雪花時加上音效，讓玩家更清楚自己被扣分。', teacherNote:'', model:'gemini-3.6-flash'}}),
   saveResults: (m, rows) => ({url:'https://docs.google.com/x', saved: rows.length}),

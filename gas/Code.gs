@@ -5,7 +5,7 @@
  * 名稱不以底線結尾的函式；以底線結尾的函式為內部使用，前端無法呼叫。
  */
 
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.3.0';
 
 function doGet() {
   return HtmlService.createTemplateFromFile('index')
@@ -31,27 +31,55 @@ function getBootstrap() {
 }
 
 /**
- * 分析一份 .sb3 並（可選）交給 Gemini 評分。前端每位學生呼叫一次，避免 6 分鐘執行上限。
- * @param {Object} req {fileId?, base64?, fileName?, rubric?, label?, grade?:boolean}
+ * 分析一位學生的 .sb3 與程式說明文件，並（可選）交給 Gemini 評分。前端每位學生呼叫一次，避免 6 分鐘執行上限。
+ * @param {Object} req {fileId?, base64?, fileName?, docFileId?, docBase64?, docName?, redact?:string[],
+ *                      rubric?, label?, grade?:boolean, extraInstruction?}
  */
 function analyzeAndGrade(req) {
-  var blob;
+  var blob = null;
   if (req.fileId) {
     blob = DriveApp.getFileById(req.fileId).getBlob();
   } else if (req.base64) {
     blob = Utilities.newBlob(Utilities.base64Decode(req.base64), 'application/zip', req.fileName || 'project.sb3');
-  } else {
-    throw new Error('沒有提供檔案');
   }
-  var features = analyzeSb3Blob_(blob);
+  var hasDocFile = !!(req.docFileId || req.docBase64);
+  if (!blob && !hasDocFile) throw new Error('沒有提供檔案');
+
+  var features = blob ? analyzeSb3Blob_(blob) : null;
+  var doc = null, docError = '';
+  if (hasDocFile) {
+    try {
+      doc = loadAndAnalyzeDoc_(req);
+      redactDoc_(doc.analysis, req.redact || []);
+    } catch (e) {
+      docError = e.message || String(e);
+    }
+  }
   var out = {
-    overview: featureOverview_(features),
+    overview: features ? featureOverview_(features) : null,
+    doc: doc ? docOverview_(doc) : null,
+    docError: docError,
     grading: null
   };
   if (req.grade) {
-    out.grading = gradeWithGemini_(features, req.rubric, req.label || '學生', req.extraInstruction || '');
+    out.grading = gradeWithGemini_(features, req.rubric, req.label || '學生', req.extraInstruction || '', doc, { docError: docError });
   }
   return out;
+}
+
+/** 把說明文件中出現的學生姓名換成「○○」，避免送給 Gemini */
+function redactDoc_(analysis, names) {
+  var list = (names || []).map(String).filter(function (n) { return n.length >= 2; })
+    .sort(function (a, b) { return b.length - a.length; });
+  if (!list.length) return;
+  var fix = function (s) {
+    list.forEach(function (n) { s = String(s).split(n).join('○○'); });
+    return s;
+  };
+  analysis.text = fix(analysis.text);
+  analysis.title = fix(analysis.title);
+  analysis.fields.forEach(function (f) { f.text = fix(f.text); });
+  analysis.checks.forEach(function (c) { c.detail = fix(c.detail); });
 }
 
 function analyzeSb3Blob_(blob) {

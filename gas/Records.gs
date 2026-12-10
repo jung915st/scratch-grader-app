@@ -105,10 +105,11 @@ function recordSheetName_(title, courseName) {
 }
 
 var RESULT_FIXED_HEAD_ = ['submissionId', '學生', 'Email', '繳交狀態', '檔案'];
-var RESULT_FIXED_TAIL_ = ['量表總分', '最終成績', '給學生的評語', '老師備註', '各項評分理由', '成績寫入', '評語寄送', '更新時間'];
+var RESULT_FIXED_TAIL_ = ['量表總分', '最終成績', '給學生的評語', '老師備註', '各項評分理由', '說明文件檢查', '成績寫入', '評語寄送', '更新時間'];
 
-function critHeader_(c) { return c.name + '(' + c.max + ')'; }
-function critNameOf_(h) { return String(h).replace(/\(\d+(\.\d+)?\)$/, ''); }
+/** 說明文件準則在表頭前加「文件:」，讀回時去掉 */
+function critHeader_(c) { return (c.target === 'doc' ? '文件:' : '') + c.name + '(' + c.max + ')'; }
+function critNameOf_(h) { return String(h).replace(/\(\d+(\.\d+)?\)$/, '').replace(/^文件:/, ''); }
 
 function resultHeader_(rubric) {
   var crit = (rubric && rubric.criteria) || [];
@@ -168,7 +169,8 @@ function saveResults(meta, rows) {
     rec['繳交狀態'] = r.state || ''; rec['檔案'] = r.fileTitle || '';
     rec['量表總分'] = numOrBlank_(r.total); rec['最終成績'] = numOrBlank_(r.finalGrade);
     rec['給學生的評語'] = r.comment || ''; rec['老師備註'] = r.teacherNote || '';
-    rec['各項評分理由'] = reasons; rec['成績寫入'] = r.gradeStatus || ''; rec['評語寄送'] = r.mailStatus || '';
+    rec['各項評分理由'] = reasons; rec['說明文件檢查'] = r.docCheck || '';
+    rec['成績寫入'] = r.gradeStatus || ''; rec['評語寄送'] = r.mailStatus || '';
     rec['更新時間'] = now;
     if (!records[id]) order.push(id);
     records[id] = rec;
@@ -214,6 +216,7 @@ function loadResults(courseId, courseWorkId) {
       comment: v['給學生的評語'] || '',
       teacherNote: v['老師備註'] || '',
       reasonsText: v['各項評分理由'] || '',
+      docCheck: v['說明文件檢查'] || '',
       gradeStatus: v['成績寫入'] || '',
       mailStatus: v['評語寄送'] || ''
     };

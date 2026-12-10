@@ -49,7 +49,7 @@ function makeEnv() {
     MailApp: { getRemainingDailyQuota: () => 100, sendEmail: (m) => env.sent.push(m) }
   };
   vm.createContext(ctx);
-  for (const f of ['Features', 'Settings', 'Gemini', 'Classroom', 'Records', 'Mail']) {
+  for (const f of ['Features', 'Docs', 'Settings', 'Gemini', 'Classroom', 'Records', 'Mail', 'Code']) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f + '.gs'), 'utf8'), ctx, { filename: f + '.gs' });
   }
   env.ctx = ctx; env.props = props;
@@ -221,6 +221,195 @@ test('評語信件內容與寄送', () => {
   assert.strictEqual(env.sent.length, 1);
   assert.ok(env.sent[0].body.includes('成績：88 / 100') && env.sent[0].body.includes('資訊老師 敬上'));
   assert.strictEqual(env.sent[0].subject, '【接球】老師的評語');
+});
+
+/* ---------- 程式說明文件（自製的 document.xml 片段，不含學生資料） ---------- */
+const W = (body) => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="w"><w:body>' + body + '</w:body></w:document>';
+const P = (t) => '<w:p><w:r><w:t xml:space="preserve">' + t + '</w:t></w:r></w:p>';
+const CELL = (...ps) => '<w:tc>' + ps.join('') + '</w:tc>';
+const ROW = (...cs) => '<w:tr>' + cs.join('') + '</w:tr>';
+const TBL = (...rs) => '<w:tbl>' + rs.join('') + '</w:tbl>';
+const IMG = (rid) => '<w:p><w:r><mc:AlternateContent><mc:Choice><w:drawing><a:blip r:embed="' + rid + '"/></w:drawing></mc:Choice>' +
+  '<mc:Fallback><w:pict><v:imagedata r:id="' + rid + '"/></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>';
+
+function gameDoc(fill, example) {
+  const f = (s) => fill ? s : '________';
+  const form = TBL(ROW(CELL(P('題目: ' + (fill ? '接水果大作戰' : '')))), ROW(CELL(
+    P('1.玩家在這個遊戲的目標是：' + f('')), fill ? P('在 60 秒內接住越多水果越好，分數到 30 分就過關。') : '',
+    P('2.這個遊戲的規則條件及玩家任務挑戰是：'),
+    P('任務一：' + f('用左右方向鍵移動籃子接住掉下來的水果')), P('規則一：' + f('接到水果加 1 分，接到炸彈扣 2 分')),
+    P('任務二：' + f('躲開從天上掉下來的石頭')), P('規則二：' + f('碰到石頭三次遊戲結束')),
+    P('3.這個遊戲中最有創意的設計是：' + f('水果會隨分數越掉越快，還有彩虹水果可以加 5 分'))
+  )), ROW(CELL(
+    P('二、在設計開發過程中，你做了哪些測試與修正?為什麼要做這些測試? (請勾選適合的選項並加以說明)'),
+    P((fill ? '■' : '□') + '功能部份：' + f('原本水果碰到籃子沒有消失，會一直加分，我加上隱藏積木後就正常了')),
+    P('□操作體驗：________'),
+    P((fill ? '<w:sym w:font="Wingdings" w:char="F0FE"/>' : '□') + '可玩性：' + f('')),
+    P('□其他(可自行發揮添加適合選項)')
+  )), ROW(CELL(
+    P('三、請為你的遊戲玩家撰寫一個簡單的說明書(請勾選適合的選項加以說明)'),
+    P((fill ? '■' : '□') + '趣味性：' + f('水果種類很多，越玩越快很刺激')),
+    P('□互動性：________'), P('□內容豐富：________'), P('□其他(可自行發揮添加適合選項)')
+  )));
+  return W(P('組別：□國小動畫　' + (fill ? '■' : '□') + '國小遊戲　□國中生活應用') + form + (example ? P('【範例】') + example : ''));
+}
+
+test('parseDocxXml：表格、勾選符號、文字方塊、圖片、略過 Fallback 與實體字元', () => {
+  const env = makeEnv();
+  const xml = W(P('A &amp; B') + '<w:p><w:r><w:sym w:font="Wingdings" w:char="F0FE"/><w:t>選項</w:t></w:r></w:p>' +
+    TBL(ROW(CELL(P('任務一')), CELL(P('故事')), CELL(IMG('rId5')))) +
+    '<w:p><w:r><w:t>流程</w:t></w:r><w:r><w:drawing><wps:wsp><wps:txbx><w:txbxContent>' + P('開始') + P('結束') + '</w:txbxContent></wps:txbx></wps:wsp></w:drawing></w:r></w:p>');
+  const r = env.fn('parseDocxXml')(xml, env.fn('parseDocxRels')('<Relationships><Relationship Id="rId5" Type="image" Target="media/image1.png"/></Relationships>'));
+  assert.strictEqual(r.blocks[0].text, 'A & B');
+  assert.strictEqual(r.blocks[1].text, '☑選項');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r.blocks[2].rows)), [['任務一', '故事', '[圖1]']]);
+  assert.strictEqual(r.images.length, 1, 'Fallback 中的同一張圖不重複計算');
+  assert.strictEqual(r.images[0].target, 'media/image1.png');
+  assert.strictEqual(r.blocks[3].text, '流程 〔圖形文字：開始 → 結束〕');
+  assert.strictEqual(r.shapes, 1);
+});
+
+test('說明文件（遊戲組）：空白範本全部未填', () => {
+  const env = makeEnv();
+  const a = env.fn('analyzeDocument')(env.fn('parseDocxXml')(gameDoc(false)));
+  assert.strictEqual(a.type, 'game');
+  assert.strictEqual(a.groupChecked, false);
+  assert.strictEqual(a.title, '');
+  assert.ok(a.checks.filter((c) => c.ok).length <= 1, JSON.stringify(a.checks));
+  assert.ok(a.stats.blanks > 5);
+});
+
+test('說明文件（遊戲組）：欄位擷取、勾選與說明是否一致、照抄範例', () => {
+  const env = makeEnv();
+  const xml = gameDoc(true, P('任務一：範例的任務內容寫在這裡讓學生參考，請不要照抄這段文字喔謝謝大家'));
+  const a = JSON.parse(JSON.stringify(env.fn('analyzeDocument')(env.fn('parseDocxXml')(xml))));
+  const field = (k) => a.fields.find((f) => f.key === k);
+  assert.strictEqual(a.type, 'game');
+  assert.strictEqual(a.groupChecked, true);
+  assert.strictEqual(a.title, '接水果大作戰');
+  assert.ok(field('goal').text.startsWith('在 60 秒內'), field('goal').text);
+  assert.strictEqual(field('task一').text, '用左右方向鍵移動籃子接住掉下來的水果');
+  assert.strictEqual(field('rule二').text, '碰到石頭三次遊戲結束');
+  assert.strictEqual(field('test_func').checked, true);
+  assert.strictEqual(field('test_play').checked, true, 'Wingdings 勾選框');
+  assert.strictEqual(field('test_play').filled, false);
+  assert.strictEqual(field('man_fun').text, '水果種類很多，越玩越快很刺激');
+  assert.ok(!a.text.includes('範例的任務內容'), '範例內容不算學生寫的');
+  const check = (l) => a.checks.find((c) => c.label === l);
+  assert.strictEqual(check('任務與規則').ok, true);
+  assert.ok(check('勾選與說明').detail.includes('可玩性有勾選但沒寫說明'));
+  assert.strictEqual(check('與範例比對').ok, true);
+
+  const copied = env.fn('analyzeDocument')(env.fn('parseDocxXml')(gameDoc(true, gameDoc(true).replace(/^.*<w:body>|<\/w:body>.*$/g, ''))));
+  assert.strictEqual(copied.checks.find((c) => c.label === '與範例比對').ok, false, '與範例相同要標示');
+});
+
+test('說明文件：上方表格空白、直接改寫【範例】表格時改讀範例區；未改的官方範例不算', () => {
+  const env = makeEnv();
+  const filled = gameDoc(true).replace(/^.*<w:body>|<\/w:body>.*$/g, '');
+  const a = env.fn('analyzeDocument')(env.fn('parseDocxXml')(gameDoc(false, filled)));
+  assert.strictEqual(a.title, '接水果大作戰');
+  assert.ok(a.checks.some((c) => c.label === '填寫位置' && !c.ok));
+  const untouched = filled.replace('接水果大作戰', '地震來了－防災、避難大作戰');
+  const b = env.fn('analyzeDocument')(env.fn('parseDocxXml')(gameDoc(false, untouched)));
+  assert.strictEqual(b.title, '');
+  assert.strictEqual(b.stats.chars, 0);
+});
+
+test('說明文件（動畫組）：任務敘事與流程圖', () => {
+  const env = makeEnv();
+  const story = '小貓從家裡出發，走到公園遇到小狗，兩個一起玩球，最後開心地回家睡覺。';
+  const xml = W(P('組別：■國小動畫　□國小遊戲') + TBL(
+    ROW(CELL(P('題目:作品名稱')), CELL(P('小貓的一天'))),
+    ROW(CELL(P('任務')), CELL(P('敘事設計')), CELL(P('動畫規劃流程圖'))),
+    ROW(CELL(P('任務一')), CELL(P(story)), CELL(IMG('rId1'))),
+    ROW(CELL(P('任務二')), CELL(P(story)), CELL(P('開始→走路→結束'))),
+    ROW(CELL(P('任務三')), CELL(P(story)), CELL(P('')))));
+  const a = JSON.parse(JSON.stringify(env.fn('analyzeDocument')(env.fn('parseDocxXml')(xml, { rId1: 'media/a.png' }))));
+  assert.strictEqual(a.type, 'animation');
+  assert.strictEqual(a.title, '小貓的一天');
+  assert.deepStrictEqual(a.imageRefs, [1]);
+  const flow = a.checks.find((c) => c.label === '動畫規劃流程圖');
+  assert.strictEqual(flow.ok, false);
+  assert.ok(flow.detail.includes('2 / 3') && flow.detail.includes('任務三'), flow.detail);
+  assert.strictEqual(a.checks.find((c) => c.label === '任務敘事').ok, true);
+});
+
+test('附件類型判斷', () => {
+  const env = makeEnv();
+  const k = env.fn('attachmentKind_');
+  assert.strictEqual(k('遊戲.sb3', ''), 'sb3');
+  assert.strictEqual(k('說明文件.docx', ''), 'doc');
+  assert.strictEqual(k('我的說明', 'https://docs.google.com/document/d/abc/edit'), 'doc');
+  assert.strictEqual(k('截圖.png', ''), 'other');
+});
+
+const DOC_RUBRIC = { title: '接水果', criteria: [{ name: '角色控制', max: 20 }, { name: '目標與任務規則', max: 5, target: 'doc' }] };
+function docFixture(env) {
+  const a = env.fn('analyzeDocument')(env.fn('parseDocxXml')(gameDoc(true)));
+  return { analysis: a, images: [{ n: 1, mimeType: 'image/png', base64: 'AAAA' }], skippedImages: 0 };
+}
+function okReply(json) {
+  return () => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(json) }] } }] }) });
+}
+
+test('Gemini：說明文件準則標記、文件內容與圖片一起送出', () => {
+  const env = makeEnv();
+  env.props.GEMINI_API_KEY = 'k';
+  env.fetchReply = okReply({ criteria: [{ name: '〔程式〕角色控制', score: 15, reason: 'a' }, { name: '目標與任務規則', score: 4, reason: 'b' }], comment: 'c', teacherNote: '' });
+  const r = env.fn('gradeWithGemini_')(env.fn('extractFeatures')(fixtureProject()), DOC_RUBRIC, 'S01', '', docFixture(env));
+  assert.deepStrictEqual(r.criteria.map((c) => c.score), [15, 4]);
+  const body = env.lastFetch.body;
+  const prompt = body.contents[0].parts[0].text;
+  assert.ok(prompt.includes('〔說明文件〕目標與任務規則') && prompt.includes('〔程式〕角色控制'), prompt.slice(0, 400));
+  assert.ok(prompt.includes('【任務一】用左右方向鍵移動籃子'), '欄位內容');
+  assert.ok(body.systemInstruction.parts[0].text.includes('程式說明文件評分原則'));
+  assert.deepStrictEqual(body.contents[0].parts.slice(1).map((p) => p.text || p.inlineData.mimeType), ['[圖1]', 'image/png']);
+});
+
+test('Gemini：沒有說明文件時文件準則 0 分；只有文件時程式準則 0 分', () => {
+  const env = makeEnv();
+  env.props.GEMINI_API_KEY = 'k';
+  env.fetchReply = okReply({ criteria: [{ name: '角色控制', score: 15, reason: 'a' }, { name: '目標與任務規則', score: 4, reason: 'b' }], comment: 'c', teacherNote: '' });
+  const noDoc = env.fn('gradeWithGemini_')(env.fn('extractFeatures')(fixtureProject()), DOC_RUBRIC, 'S01', '', null);
+  assert.deepStrictEqual(noDoc.criteria.map((c) => c.score), [15, 0]);
+  assert.strictEqual(noDoc.criteria[1].reason, '未繳交說明文件');
+  assert.ok(env.lastFetch.body.contents[0].parts[0].text.includes('學生沒有繳交說明文件'));
+  const docOnly = env.fn('gradeWithGemini_')(null, DOC_RUBRIC, 'S01', '', docFixture(env));
+  assert.deepStrictEqual(docOnly.criteria.map((c) => c.score), [0, 4]);
+  assert.strictEqual(docOnly.total, 4);
+  const bad = env.fn('gradeWithGemini_')(env.fn('extractFeatures')(fixtureProject()), DOC_RUBRIC, 'S01', '', null, { docError: '不是 .docx' });
+  assert.ok(bad.teacherNote.includes('說明文件無法讀取'));
+});
+
+test('沒有說明文件準則時，提示詞與原本相同（不附文件）', () => {
+  const env = makeEnv();
+  env.props.GEMINI_API_KEY = 'k';
+  env.fetchReply = okReply({ criteria: [], comment: 'c', teacherNote: '' });
+  env.fn('gradeWithGemini_')(env.fn('extractFeatures')(fixtureProject()), RUBRIC, 'S01', '', docFixture(env));
+  const body = env.lastFetch.body;
+  assert.strictEqual(body.contents[0].parts.length, 1);
+  assert.ok(!body.contents[0].parts[0].text.includes('程式說明文件'));
+  assert.ok(!body.systemInstruction.parts[0].text.includes('說明文件'));
+});
+
+test('說明文件中的學生姓名送出前遮蔽', () => {
+  const env = makeEnv();
+  const a = env.fn('analyzeDocument')(env.fn('parseDocxXml')(W(P('組別：■國小遊戲') + P('題目: 王小明的冒險') + P('1.玩家在這個遊戲的目標是：幫王小明回家'))));
+  env.fn('redactDoc_')(a, ['6年一班01號王小明', '王小明']);
+  assert.ok(!JSON.stringify(a).includes('王小明'));
+  assert.strictEqual(a.title, '○○的冒險');
+});
+
+test('評分紀錄：說明文件準則與檢查結果寫入並讀回', () => {
+  const env = makeEnv();
+  const meta = { courseId: '1', courseName: '6年1班', courseWorkId: '2', title: '接水果', maxPoints: 100, rubric: DOC_RUBRIC };
+  env.fn('saveResults')(meta, [{ submissionId: 's1', name: '甲', scores: [15, 4], total: 19, finalGrade: 19, docCheck: '✓題目 ✗流程圖' }]);
+  const sheet = env.sheets.find((x) => x.name.startsWith('接水果'));
+  assert.ok(sheet.data[0].includes('文件:目標與任務規則(5)') && sheet.data[0].includes('說明文件檢查'), sheet.data[0].join(','));
+  const res = JSON.parse(JSON.stringify(env.fn('loadResults')('1', '2')));
+  assert.deepStrictEqual(res.rows.s1.scoreMap, { 角色控制: 15, 目標與任務規則: 4 });
+  assert.strictEqual(res.rows.s1.docCheck, '✓題目 ✗流程圖');
 });
 
 console.log('\n' + passed + ' passed' + (process.exitCode ? ', some FAILED' : ''));
