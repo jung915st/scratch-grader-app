@@ -423,6 +423,8 @@ test('貓咪盃量表：4 組各 100 分、說明文件 15 分、等級區間連
     const sum = (list) => list.reduce((a, c) => a + c.max, 0);
     assert.strictEqual(sum(crit), 100, p.title);
     assert.strictEqual(sum(crit.filter((c) => c.target === 'doc')), 15, p.title);
+    assert.strictEqual(sum(crit.filter((c) => c.target !== 'doc')), 85, p.title);
+    assert.ok(!JSON.stringify(p.rubric).match(/口頭|口說|簡報|發表|答詢/), p.title + ' 不含口頭報告');
     env.fn('validateRubric_')(p.rubric);
     crit.forEach((c) => {
       assert.strictEqual(c.levels[0].max, c.max, c.name);
