@@ -556,7 +556,7 @@
           else missing.push(String((nameK && x[nameK]) || (emailK && x[emailK]) || '?'));
         });
         if (!matched.length) return say('沒有任何一列對應到這個班級的學生', true);
-        const graded = (r) => r.total !== null || !!r.comment;
+        const graded = (r) => r.total !== null || (r.finalGrade !== null && r.finalGrade !== '') || !!r.comment;
         const over = matched.filter((m) => graded(m.r)).length;
         const msg = '匯入「' + file.name + '」：對應到 ' + matched.length + ' 位學生' +
           (missing.length ? '，對應不到 ' + missing.length + ' 位（' + missing.slice(0, 10).join('、') + (missing.length > 10 ? '…' : '') + '）' : '') + '。\n' +
