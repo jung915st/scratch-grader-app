@@ -1,4 +1,4 @@
-// 本機預覽前端：node tools/preview.js <vue.global.prod.js 路徑> <輸出 html>
+// 本機預覽前端：node tools/preview.js <vue.global.prod.js 路徑> <輸出 html> [xlsx.full.min.js 路徑]
 // 把 index.html 的 include 展開，並以假的 google.script.run 取代 Apps Script 後端。
 const fs = require('fs');
 const path = require('path');
@@ -17,11 +17,15 @@ const DB = {
     draftGrade:null, assignedGrade:null, files: i===3?[]:[{id:'f'+i, title:'作品'+i+'.sb3', link:'#', kind:'sb3'}].concat(i<2?[{id:'d'+i, title:'程式說明文件'+i+'.docx', link:'#', kind:'doc'}]:[]), link:'#'}))
 };
 const rubric = {criteria:[{name:'角色控制與動作設計',max:20,description:''},{name:'NPC隨機移動與碰撞偵測',max:20,description:''},{name:'計分與計時變數應用',max:20,description:''},{name:'造型切換與條件判斷',max:5,description:''}]};
+DB.lib = [{name:'六上期中作業-小遊戲', rubric}];
 const impl = {
   getBootstrap: () => ({version:'0.4.0', user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses, presets: listRubricPresets()}),
   createClassroomRubric: () => ({ok:true, id:'r1'}),
   getSettings: () => ({hasGeminiKey:true, geminiModel:'gemini-3.6-flash', recordUrl:'', mailSender:'資訊老師', mailSignature:'資訊老師 敬上', mailIncludeScores:true}),
-  listSavedRubrics: () => [{title:'六上期中作業-小遊戲', rubric}],
+  listSavedRubrics: () => DB.lib.map((x) => ({name: x.name, title: x.name, rubric: x.rubric})),
+  saveRubricToLibrary: (name, r, ow) => { const i = DB.lib.findIndex((x) => x.name === name); if (i >= 0 && !ow) return {exists:true, list: impl.listSavedRubrics()}; if (i >= 0) DB.lib[i].rubric = r; else DB.lib.push({name, rubric: r}); return {ok:true, list: impl.listSavedRubrics()}; },
+  deleteSavedRubric: (name) => { DB.lib = DB.lib.filter((x) => x.name !== name); return impl.listSavedRubrics(); },
+  loadHistory: () => [{'取代時間':'2026/12/15 11:55', '原評分時間':'2026/12/05 18:38', '量表總分':60, '最終成績':60, '各項分數':'角色控制與動作設計：20\\nNPC隨機移動與碰撞偵測：10', '給學生的評語':'舊的評語'}],
   listCourseWork: (c) => DB.works[c] || [],
   listSubmissions: () => DB.subs,
   loadResults: (c, w) => ({config: w==='w1' ? {rubric} : null, url:'https://docs.google.com/x', rows:{}}),
@@ -33,7 +37,7 @@ const impl = {
     docError: '',
     grading: {criteria: req.rubric.criteria.map((c,i)=>({name:c.name, max:c.max, score: Math.max(1, c.max - 3*i), reason:'看到 '+c.name+' 相關積木'})),
       comment:'你的遊戲用滑鼠控制獨角獸，動作很順暢，倒數計時也做得很完整！可以試著在碰到雪花時加上音效，讓玩家更清楚自己被扣分。', teacherNote:'', model:'gemini-3.6-flash'}}),
-  saveResults: (m, rows) => ({url:'https://docs.google.com/x', saved: rows.length}),
+  saveResults: (m, rows) => ({url:'https://docs.google.com/x', saved: rows.length, archived: rows.filter((r) => r.comment).length}),
   saveAssignmentConfig: (m) => m,
   writeGrades: (c, w, items) => items.map(x=>({submissionId:x.submissionId, ok:true})),
   composeCommentMail: (m, it) => ({subject:'【'+m.title+'】老師的評語', body: it.name+' 你好：\\n\\n'+it.comment}),
@@ -55,5 +59,7 @@ window.google = {script: {run: runner(()=>{}, ()=>{})}};
 html = html.replace(/<\?!= include\('styles'\) \?>/, fs.readFileSync(path.join(dir, 'styles.html'), 'utf8'));
 html = html.replace(/<\?!= include\('app.js'\) \?>/, mock + fs.readFileSync(path.join(dir, 'app.js.html'), 'utf8'));
 html = html.replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/vue@[^"]+/, 'file://' + path.resolve(vuePath));
+// 試算表讀取元件：預覽時可用第三個參數指定本機的 xlsx.full.min.js
+if (process.argv[4]) html = html.replace(/https:\/\/cdn\.sheetjs\.com\/[^']+/, 'file://' + path.resolve(process.argv[4]));
 fs.writeFileSync(outPath, html);
 console.log('wrote', outPath);

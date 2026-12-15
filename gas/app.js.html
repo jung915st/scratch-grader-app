@@ -65,6 +65,124 @@
   };
   function isDocFile(f) { return f.kind === 'doc' || /\.(docx|odt)$/i.test(f.title || ''); }
 
+  /* ---------- 讀取 .xlsx／.csv（匯入評分紀錄與量表） ---------- */
+  const XLSX_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+  let xlsxLoading = null;
+  function loadXlsx() {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    if (!xlsxLoading) {
+      xlsxLoading = new Promise((resolve, reject) => {
+        const el = document.createElement('script');
+        el.src = XLSX_URL;
+        el.onload = () => resolve(window.XLSX);
+        el.onerror = () => { xlsxLoading = null; reject(new Error('無法載入 Excel 讀取元件，請改用 .csv 檔')); };
+        document.head.appendChild(el);
+      });
+    }
+    return xlsxLoading;
+  }
+  /** 文字檔：先試 UTF-8，不是就當成 Big5（Excel 在中文 Windows 另存的 CSV） */
+  async function readText(file) {
+    const buf = await file.arrayBuffer();
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, ''); }
+    catch (e) { return new TextDecoder('big5').decode(buf); }
+  }
+  function parseCsv(text) {
+    const rows = []; let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (q) {
+        if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch;
+      } else if (ch === '"') q = true;
+      else if (ch === ',') { row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        row.push(cell); rows.push(row); row = []; cell = '';
+      } else cell += ch;
+    }
+    if (cell || row.length) { row.push(cell); rows.push(row); }
+    return rows.filter((r) => r.some((x) => String(x).trim() !== ''));
+  }
+  /** 讀成 [{表頭: 值}]；Excel 檔讀第一個工作表 */
+  async function readTable(file) {
+    let grid;
+    if (/\.csv$/i.test(file.name)) grid = parseCsv(await readText(file));
+    else {
+      const X = await loadXlsx();
+      const wb = X.read(await file.arrayBuffer(), { type: 'array' });
+      grid = X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '', raw: true });
+    }
+    if (!grid.length) return [];
+    const head = grid[0].map((h) => String(h).trim());
+    return grid.slice(1).map((r) => {
+      const o = {};
+      head.forEach((h, j) => { if (h) o[h] = r[j] === undefined || r[j] === null ? '' : r[j]; });
+      return o;
+    });
+  }
+  /** 表頭比對用：去掉結尾含數字的括號（「(20)」「（加分5）」）、「/20」與「文件:」，去空白 */
+  function headKey(h) {
+    return String(h).replace(/^文件[:：]/, '').replace(/[（(][^()（）]*\d[^()（）]*[)）]\s*$/, '').replace(/\/\s*\d+$/, '').replace(/\s+/g, '');
+  }
+  function findCol(keys, names) {
+    for (const n of names) { const k = keys.find((x) => headKey(x) === n); if (k) return k; }
+    return null;
+  }
+  const CN_NUM = { 〇: 0, 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  /** 「6年二班」「６年２班」「6年2班」視為同一班 */
+  function normClass(s) {
+    return String(s).replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)).replace(/\s+/g, '')
+      .replace(/([一二三四五六七八九])?十([一二三四五六七八九])?/g, (m, a, b) => String((a ? CN_NUM[a] : 1) * 10 + (b ? CN_NUM[b] : 0)))
+      .replace(/[〇零一二三四五六七八九]/g, (c) => CN_NUM[c]);
+  }
+  function numOrNull(v) {
+    if (v === '' || v === null || v === undefined) return null;
+    const n = Number(v);
+    return isNaN(n) ? null : n;
+  }
+  /** 從表格列轉成量表：需要「準則名稱（或準則、名稱、項目）」與「滿分（或配分）」欄 */
+  function rubricFromTable(rows) {
+    if (!rows.length) throw new Error('檔案沒有資料');
+    const keys = Object.keys(rows[0]);
+    const nameK = findCol(keys, ['準則名稱', '準則', '名稱', '項目', '評分項目']);
+    const maxK = findCol(keys, ['滿分', '配分', '分數', '最高分']);
+    if (!nameK || !maxK) throw new Error('找不到「準則名稱」與「滿分」欄');
+    const targetK = findCol(keys, ['評分對象', '對象']);
+    const descK = findCol(keys, ['評分說明', '說明', '描述']);
+    const criteria = rows.filter((r) => String(r[nameK]).trim()).map((r) => ({
+      name: String(r[nameK]).trim(), max: Number(r[maxK]),
+      target: /文件|doc/i.test(String(targetK ? r[targetK] : '')) ? 'doc' : 'program',
+      description: descK ? String(r[descK]).trim() : ''
+    }));
+    criteria.forEach((c) => { if (!(c.max > 0)) throw new Error('「' + c.name + '」的滿分不是正數'); });
+    return { criteria };
+  }
+  /** 量表 JSON：接受 {criteria}、{name, rubric} 或它們的陣列 */
+  function rubricsFromJson(text, fallbackName) {
+    let data;
+    try { data = JSON.parse(text); } catch (e) { throw new Error('不是有效的 JSON 檔'); }
+    const list = Array.isArray(data) ? data : [data];
+    return list.map((x, i) => {
+      const rubric = x && x.rubric ? x.rubric : x;
+      if (!rubric || !Array.isArray(rubric.criteria) || !rubric.criteria.length) throw new Error('JSON 裡找不到 criteria（準則清單）');
+      rubric.criteria.forEach((c) => { if (!c.name || !(Number(c.max) > 0)) throw new Error('每個準則都要有 name 與 max'); });
+      return { name: (x && (x.name || x.title)) || fallbackName + (list.length > 1 ? '－' + (i + 1) : ''), rubric: { criteria: rubric.criteria } };
+    });
+  }
+  function rubricToCsv(rubric) {
+    const esc = (v) => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+    const lines = [['準則名稱', '滿分', '評分對象', '評分說明']].concat(rubric.criteria.map((c) =>
+      [c.name, c.max, c.target === 'doc' ? '說明文件' : 'Scratch 程式', c.description || '']));
+    return '﻿' + lines.map((l) => l.map(esc).join(',')).join('\r\n');
+  }
+  function downloadText(name, text, mime) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: mime }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+
   const app = createApp({
     setup() {
       const tab = ref('grade');
@@ -96,7 +214,7 @@
       const hasDocCriteria = computed(() => g.rubric.criteria.some((c) => c.target === 'doc'));
       const turnedInCount = computed(() => g.rows.filter((r) => r.state === 'TURNED_IN' || r.state === 'RETURNED').length);
 
-      const dlg = reactive({ grade: null, mail: null });
+      const dlg = reactive({ grade: null, mail: null, lib: null });
 
       /* ---------- 建立作業狀態 ---------- */
       const cw = reactive({
@@ -160,7 +278,7 @@
           selected: false, expanded: false, status: '', error: '', overview: null, model: '',
           scores: new Array(n).fill(null), reasons: [], reasonsText: '',
           total: null, finalGrade: null, finalEdited: false, comment: '', teacherNote: '',
-          gradeStatus: '', mailStatus: ''
+          gradeStatus: '', mailStatus: '', history: null
         };
         if (saved) {
           r.scores = g.rubric.criteria.map((c) => {
@@ -382,8 +500,136 @@
         await run(async () => {
           const res = await call('saveResults', meta(), rows.map(rowForSheet));
           g.recordUrl = res.url;
-          if (!quiet) say('已儲存 ' + res.saved + ' 筆到試算表');
+          if (!quiet || res.archived) say('已儲存 ' + res.saved + ' 筆到試算表' + (res.archived ? '；' + res.archived + ' 筆被取代的舊評分已存到「評分歷程」工作表' : ''));
         });
+      }
+
+      /* 先前的評分（重新評分時被取代的版本） */
+      async function toggleHistory(r) {
+        if (r.history) { r.history = null; return; }
+        await run(async () => { r.history = await call('loadHistory', g.courseId, g.workId, r.submissionId); });
+      }
+
+      /* 匯入評分紀錄（.xlsx／.csv）：依班級、Email、姓名與座號對應學生 */
+      async function importRecords(ev) {
+        const file = ev.target.files[0];
+        ev.target.value = '';
+        if (!file) return;
+        let rows;
+        try { rows = await readTable(file); } catch (e) { return say('讀取失敗：' + e.message, true); }
+        if (!rows.length) return say('檔案沒有資料', true);
+        const keys = Object.keys(rows[0]);
+        const nameK = findCol(keys, ['姓名', '學生', '學生姓名', '名字']);
+        const emailK = findCol(keys, ['Email', 'email', 'E-mail', '電子郵件']);
+        if (!nameK && !emailK) return say('檔案要有「姓名」或「Email」欄', true);
+        const seatK = findCol(keys, ['座號', '號碼']);
+        const classK = findCol(keys, ['班級']);
+        const critK = g.rubric.criteria.map((c) => keys.find((k) => headKey(k) === headKey(c.name)) || null);
+        const totalK = findCol(keys, ['量表總分', '總分']);
+        const finalK = findCol(keys, ['最終成績']);
+        const commentK = findCol(keys, ['給學生的評語', '評語']);
+        const noteK = findCol(keys, ['老師備註', '教師註記', '備註']);
+        const reasonK = findCol(keys, ['各項評分理由', '評分理由']);
+        if (!critK.some(Boolean) && !totalK && !finalK) return say('檔案裡找不到和目前量表準則同名的欄位，也沒有「總分」欄', true);
+
+        if (classK && course.value) {
+          const want = normClass(course.value.name);
+          const all = rows;
+          rows = rows.filter((x) => normClass(x[classK]) === want);
+          if (!rows.length) {
+            const seen = [...new Set(all.map((x) => String(x[classK])).filter(Boolean))].slice(0, 8).join('、');
+            return say('檔案裡沒有「' + course.value.name + '」的資料（檔案中的班級：' + seen + '）', true);
+          }
+        }
+        const roster = g.rows.filter((r) => !isLocalOnly(r));
+        const clean = (x) => String(x || '').replace(/\s+/g, '');
+        const matched = [], missing = [];
+        rows.forEach((x) => {
+          let hit = [];
+          if (emailK && x[emailK]) hit = roster.filter((r) => r.email && r.email.toLowerCase() === String(x[emailK]).trim().toLowerCase());
+          if (!hit.length && nameK && clean(x[nameK])) hit = roster.filter((r) => clean(r.name).includes(clean(x[nameK])));
+          if (hit.length > 1 && seatK && x[seatK] !== '') {
+            const n = Number(x[seatK]);
+            hit = hit.filter((r) => new RegExp('(^|[^0-9])0*' + n + '號').test(r.name));
+          }
+          if (hit.length === 1 && !matched.some((m) => m.r === hit[0])) matched.push({ r: hit[0], x });
+          else missing.push(String((nameK && x[nameK]) || (emailK && x[emailK]) || '?'));
+        });
+        if (!matched.length) return say('沒有任何一列對應到這個班級的學生', true);
+        const graded = (r) => r.total !== null || (r.finalGrade !== null && r.finalGrade !== '') || !!r.comment;
+        const over = matched.filter((m) => graded(m.r)).length;
+        const msg = '匯入「' + file.name + '」：對應到 ' + matched.length + ' 位學生' +
+          (missing.length ? '，對應不到 ' + missing.length + ' 位（' + missing.slice(0, 10).join('、') + (missing.length > 10 ? '…' : '') + '）' : '') + '。\n' +
+          '確定匯入並儲存到評分紀錄試算表？';
+        if (!confirm(msg)) return;
+        let todo = matched;
+        if (over && !confirm('其中 ' + over + ' 位已經有評分。\n按「確定」改成檔案裡的內容（目前的評分會存到「評分歷程」工作表）；\n按「取消」保留目前的評分，只匯入其他 ' + (matched.length - over) + ' 位。')) {
+          todo = matched.filter((m) => !graded(m.r));
+        }
+        if (!todo.length) return say('沒有需要匯入的學生');
+        todo.forEach(({ r, x }) => {
+          r.scores = critK.map((k) => (k ? numOrNull(x[k]) : null));
+          r.reasons = []; r.reasonsText = reasonK ? String(x[reasonK] || '') : '';
+          if (commentK) r.comment = String(x[commentK] || '');
+          if (noteK) r.teacherNote = String(x[noteK] || '');
+          r.finalEdited = false;
+          recalc(r);
+          if (r.total === null && totalK) r.total = numOrNull(x[totalK]);
+          const fin = finalK ? numOrNull(x[finalK]) : (critK.some(Boolean) ? null : numOrNull(x[totalK]));
+          if (fin !== null) { r.finalGrade = fin; r.finalEdited = true; }
+          else if (r.finalGrade === null && r.total !== null) r.finalGrade = capGrade(r.total);
+          r.model = '匯入：' + file.name; r.status = ''; r.error = ''; r.history = null;
+        });
+        await saveSheet(todo.map((m) => m.r));
+      }
+
+      /* 量表庫：套用、存入、整份刪除、從檔案匯入、匯出 */
+      function openLib(target) { dlg.lib = { target, name: target === 'grade' && work.value ? work.value.title : (cw.title || ''), exportText: '', exportName: '' }; }
+      function libRubric() { return dlg.lib.target === 'grade' ? g.rubric : cw.rubric; }
+      function libApply(e) {
+        const cur = libRubric();
+        if (cur.criteria.some((c) => c.name) && !confirm('以「' + e.name + '」取代目前的量表？')) return;
+        if (dlg.lib.target === 'grade') { g.rubric = plain(e.rubric); resizeScores(); } else cw.rubric = plain(e.rubric);
+        dlg.lib = null;
+      }
+      async function libSave(name, rubric) {
+        let res = await call('saveRubricToLibrary', name, rubric, false);
+        if (res.exists) {
+          if (!confirm('量表庫已有「' + name + '」，要覆蓋嗎？')) return false;
+          res = await call('saveRubricToLibrary', name, rubric, true);
+        }
+        savedRubrics.value = res.list;
+        return true;
+      }
+      async function libSaveCurrent() {
+        await run(async () => {
+          checkRubric(libRubric());
+          if (await libSave(dlg.lib.name, libRubric())) say('已存入量表庫：' + dlg.lib.name.trim());
+        });
+      }
+      async function libDelete(e) {
+        if (!confirm('從量表庫刪除「' + e.name + '」？\n已經套用這份量表的作業與評分紀錄不受影響。')) return;
+        await run(async () => { savedRubrics.value = await call('deleteSavedRubric', e.name); say('已刪除：' + e.name); });
+      }
+      async function libImport(ev) {
+        const files = Array.from(ev.target.files);
+        ev.target.value = '';
+        let n = 0;
+        await run(async () => {
+          for (const f of files) {
+            const base = f.name.replace(/\.[^.]+$/, '');
+            const list = /\.json$/i.test(f.name) ? rubricsFromJson(await readText(f), base) : [{ name: base, rubric: rubricFromTable(await readTable(f)) }];
+            for (const x of list) if (await libSave(x.name, x.rubric)) n++;
+          }
+          if (n) say('已匯入 ' + n + ' 份量表到量表庫');
+        });
+      }
+      function libExport(e, fmt) {
+        const safe = e.name.replace(/[\\/:*?"<>|]/g, '_');
+        const text = fmt === 'csv' ? rubricToCsv(e.rubric) : JSON.stringify({ name: e.name, rubric: e.rubric }, null, 2);
+        dlg.lib.exportName = safe + '.' + fmt;
+        dlg.lib.exportText = fmt === 'csv' ? text.replace(/^﻿/, '') : text;
+        try { downloadText(dlg.lib.exportName, text, fmt === 'csv' ? 'text/csv;charset=utf-8' : 'application/json'); } catch (err) { /* 下載被擋時可從下方文字框複製 */ }
       }
 
       /* 寫入成績 */
@@ -505,7 +751,8 @@
         g, work, selectedRows, hasDocCriteria, turnedInCount, dlg, cw, st, fileTitle,
         loadWorks, openWork, rubricTotal, createClassroomRubricNow, shortName, applySavedRubric, applySavedRubricToCreate, saveRubric,
         recalc, selectWhere, stateText, onPick, onDrop, runGrading, saveSheet, openGradeDialog, doWriteGrades,
-        openMailDialog, doSendMail, createWork, saveSettingsNow, clearKey, loadModels, checkNow, sampleRubric
+        openMailDialog, doSendMail, createWork, saveSettingsNow, clearKey, loadModels, checkNow, sampleRubric,
+        toggleHistory, importRecords, openLib, libApply, libSaveCurrent, libDelete, libImport, libExport, isLocalOnly
       };
     }
   });
