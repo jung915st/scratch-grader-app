@@ -60,9 +60,10 @@
           <h2>評分量表</h2>
           <div class="row">
             <select v-if="savedRubrics.length" @change="applySavedRubric($event)">
-              <option value="">套用已存量表…</option>
-              <option v-for="(r,i) in savedRubrics" :key="i" :value="i">{{ r.title }}（{{ r.rubric.criteria.length }} 項）</option>
+              <option value="">套用量表庫…</option>
+              <option v-for="(r,i) in savedRubrics" :key="i" :value="i">{{ r.name || r.title }}（{{ r.rubric.criteria.length }} 項）</option>
             </select>
+            <button class="btn" @click="openLib('grade')" :disabled="busy" title="把目前量表存入量表庫、刪除、從檔案匯入或匯出">量表庫…</button>
             <button class="btn" @click="g.showRubric=!g.showRubric">{{ g.showRubric ? '收合' : '展開編輯' }}</button>
             <button class="btn" @click="saveRubric" :disabled="busy">儲存量表</button>
             <button v-if="work.byApp" class="btn" @click="createClassroomRubricNow" :disabled="busy" title="把目前的量表建立到 Classroom 作業上">建立到 Classroom</button>
@@ -82,6 +83,7 @@
         <div class="row" style="justify-content:space-between">
           <h2>學生作品（{{ g.rows.length }} 人，已繳交 {{ turnedInCount }} 人）</h2>
           <div class="row small">
+            <label class="link" style="cursor:pointer" title="上傳 .xlsx 或 .csv：依班級、Email、姓名與座號對應學生，欄名與量表準則同名的欄位當作各項分數">匯入評分紀錄<input type="file" accept=".xlsx,.xls,.csv" hidden @change="importRecords"></label>
             <a v-if="g.recordUrl" :href="g.recordUrl" target="_blank">開啟評分紀錄試算表</a>
           </div>
         </div>
@@ -204,6 +206,16 @@
                   </div>
                   <div v-else-if="r.docCheck"><b>說明文件檢查</b>：{{ r.docCheck }}</div>
                   <div v-if="r.model" class="muted">評分模型：{{ r.model }}</div>
+                  <div v-if="!isLocalOnly(r)" style="margin-top:6px">
+                    <button class="link small" @click="toggleHistory(r)" :disabled="busy">{{ r.history ? '收合先前的評分' : '先前的評分' }}</button>
+                    <div v-if="r.history && !r.history.length" class="small muted">沒有被取代的舊評分。</div>
+                    <div v-for="(h,i) in (r.history || [])" :key="i" class="history">
+                      <div class="small muted">{{ h['原評分時間'] || '時間不明' }} 評分，{{ h['取代時間'] }} 被取代</div>
+                      <div>量表總分 {{ h['量表總分'] }}，最終成績 {{ h['最終成績'] }}</div>
+                      <div class="small" style="white-space:pre-wrap">{{ h['各項分數'] }}</div>
+                      <div v-if="h['給學生的評語']" style="white-space:pre-wrap">{{ h['給學生的評語'] }}</div>
+                    </div>
+                  </div>
                 </td>
               </tr>
             </template>
@@ -246,9 +258,10 @@
           <h2>評分量表（總分 {{ rubricTotal(cw.rubric) }}）</h2>
           <div class="row">
             <select v-if="savedRubrics.length" @change="applySavedRubricToCreate($event)">
-              <option value="">套用已存量表…</option>
-              <option v-for="(r,i) in savedRubrics" :key="i" :value="i">{{ r.title }}</option>
+              <option value="">套用量表庫…</option>
+              <option v-for="(r,i) in savedRubrics" :key="i" :value="i">{{ r.name || r.title }}</option>
             </select>
+            <button class="btn" @click="openLib('create')" :disabled="busy">量表庫…</button>
             <button class="btn" @click="cw.rubric = sampleRubric()">載入範例量表</button>
           </div>
         </div>
@@ -355,6 +368,46 @@
       <div class="row" style="justify-content:flex-end;margin-top:14px">
         <button class="btn" @click="dlg.mail=null">取消</button>
         <button class="btn primary" @click="doSendMail" :disabled="busy || !dlg.mail.items.length">確定寄出 {{ dlg.mail.items.length }} 封</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 量表庫對話框 -->
+  <div v-if="dlg.lib" class="modal-back" @click.self="dlg.lib=null">
+    <div class="modal">
+      <h3>量表庫</h3>
+      <p class="small muted">量表庫存在評分紀錄試算表的「量表庫」工作表。刪除只會移除量表庫裡的這一份，已經套用的作業與評分紀錄不受影響。</p>
+      <table class="grid" v-if="savedRubrics.length">
+        <thead><tr><th>名稱</th><th>準則</th><th>總分</th><th></th></tr></thead>
+        <tbody>
+          <tr v-for="(e,i) in savedRubrics" :key="i">
+            <td>{{ e.name || e.title }}</td>
+            <td class="num">{{ e.rubric.criteria.length }}</td>
+            <td class="num">{{ rubricTotal(e.rubric) }}</td>
+            <td class="small lib-actions" style="white-space:nowrap">
+              <button class="link" @click="libApply(e)">套用</button>
+              <button class="link" @click="libExport(e,'json')">匯出 JSON</button>
+              <button class="link" @click="libExport(e,'csv')">匯出 CSV</button>
+              <button class="link" style="color:var(--bad)" @click="libDelete(e)" :disabled="busy">刪除</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="muted">量表庫是空的。</p>
+      <div class="row" style="margin-top:10px">
+        <label class="field grow">把目前的量表存入量表庫，名稱<input type="text" v-model="dlg.lib.name"></label>
+        <button class="btn" style="align-self:flex-end" @click="libSaveCurrent" :disabled="busy || !dlg.lib.name.trim()">存入</button>
+      </div>
+      <div style="margin-top:10px">
+        <label class="btn" style="cursor:pointer;display:inline-block;margin-bottom:4px">從檔案匯入…<input type="file" accept=".json,.csv,.xlsx,.xls" multiple hidden @change="libImport"></label>
+        <div class="small muted">.json：本 App 匯出的檔案（含等級）。.csv／.xlsx：欄位「準則名稱、滿分、評分對象（Scratch 程式／說明文件）、評分說明」，檔名當作量表名稱。</div>
+      </div>
+      <div v-if="dlg.lib.exportText" style="margin-top:10px">
+        <div class="small muted">已下載 {{ dlg.lib.exportName }}；沒有出現下載時，可複製下面的內容另存成檔案。</div>
+        <textarea readonly rows="6" style="width:100%" :value="dlg.lib.exportText"></textarea>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:14px">
+        <button class="btn" @click="dlg.lib=null">關閉</button>
       </div>
     </div>
   </div>

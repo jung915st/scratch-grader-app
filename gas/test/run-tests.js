@@ -31,7 +31,8 @@ function makeEnv() {
         getValues() { const out = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) { const v = (s.data[r - 1 + i] || [])[c - 1 + j]; row.push(v === undefined ? '' : v); } out.push(row); } return out; }
       });
     },
-    appendRow(row) { this.data.push(row); }
+    appendRow(row) { this.data.push(row); },
+    deleteRow(r) { this.data.splice(r - 1, 1); }
   };
   env.sheets.push(new Sheet('Sheet1'));
   const ss = {
@@ -208,6 +209,62 @@ test('評分紀錄：儲存、量表改變後依名稱保留、讀回', () => {
   assert.deepStrictEqual(res.rows.s2.scoreMap, { A: 6, C: 3 });
   assert.strictEqual(res.rows.s2.reasonsText, '舊理由', '保留先前理由');
   assert.deepStrictEqual(res.config.rubric.criteria.map((c) => c.name), ['A', 'C']);
+});
+
+test('評分歷程：重新評分時保留舊版本，內容沒變的重存不記錄', () => {
+  const env = makeEnv();
+  const save = env.fn('saveResults');
+  const meta = { courseId: '875523692754', courseName: '6年4班', courseWorkId: '892574194205', title: '小遊戲', maxPoints: 100,
+    rubric: { criteria: [{ name: 'A', max: 10 }, { name: 'B', max: 10 }] } };
+  save(meta, [
+    { submissionId: 's1', name: '甲', scores: [8, 9], total: 17, finalGrade: 17, comment: '第一次' },
+    { submissionId: 's2', name: '乙', scores: [5, 5], total: 10, finalGrade: 10, comment: '乙' }
+  ]);
+  let r = save(meta, [{ submissionId: 's1', name: '甲', scores: [8, 9], total: 17, finalGrade: 17, comment: '第一次', gradeStatus: '草稿 17' }]);
+  assert.strictEqual(r.archived, 0, '只改寫入狀態不算重新評分');
+  assert.strictEqual(env.ctx.SpreadsheetApp.openById().getSheetByName('評分歷程'), null);
+  r = save(meta, [{ submissionId: 's1', name: '甲', scores: [10, 10], total: 20, finalGrade: 20, comment: '重交後' }]);
+  assert.strictEqual(r.archived, 1);
+  const hist = env.ctx.SpreadsheetApp.openById().getSheetByName('評分歷程').data;
+  assert.strictEqual(hist.length, 2);
+  const row = {}; hist[0].forEach((h, j) => { row[h] = hist[1][j]; });
+  assert.strictEqual(row['學生'], '甲');
+  assert.strictEqual(row['給學生的評語'], '第一次');
+  assert.strictEqual(row['各項分數'], 'A：8\nB：9');
+  assert.strictEqual(row['成績寫入'], '草稿 17');
+  assert.strictEqual(row['班級ID'], '875523692754');
+  // 全班其他學生仍在
+  const res = JSON.parse(JSON.stringify(env.fn('loadResults')('875523692754', '892574194205')));
+  assert.deepStrictEqual(Object.keys(res.rows).sort(), ['s1', 's2']);
+  assert.strictEqual(res.rows.s1.comment, '重交後');
+  const h = JSON.parse(JSON.stringify(env.fn('loadHistory')('875523692754', '892574194205', 's1')));
+  assert.strictEqual(h.length, 1);
+  assert.strictEqual(h[0]['最終成績'], 17);
+  assert.strictEqual(env.fn('loadHistory')('875523692754', '892574194205', 's2').length, 0);
+});
+
+test('量表庫：搬入舊量表、存入、同名詢問、覆蓋、整份刪除', () => {
+  const env = makeEnv();
+  env.fn('saveAssignmentConfig')({ courseId: 'c1', courseName: '6年1班', courseWorkId: 'w1', title: '小遊戲', maxPoints: 100,
+    rubric: { criteria: [{ name: 'A', max: 10 }] } });
+  env.fn('saveAssignmentConfig')({ courseId: 'c2', courseName: '6年2班', courseWorkId: 'w2', title: '小遊戲', maxPoints: 100,
+    rubric: { criteria: [{ name: 'A', max: 10 }] } });
+  env.fn('saveAssignmentConfig')({ courseId: 'c3', courseName: '6年3班', courseWorkId: 'w3', title: '小遊戲', maxPoints: 100,
+    rubric: { criteria: [{ name: 'B', max: 5 }] } });
+  let list = JSON.parse(JSON.stringify(env.fn('listSavedRubrics')()));
+  assert.deepStrictEqual(list.map((x) => x.name), ['小遊戲', '小遊戲（2）'], '舊量表去重後搬入，同名加編號');
+  let r = env.fn('saveRubricToLibrary')('動畫', { criteria: [{ name: '劇情', max: 5, target: 'doc' }] }, false);
+  assert.ok(r.ok);
+  r = env.fn('saveRubricToLibrary')('動畫', { criteria: [{ name: '劇情', max: 10 }] }, false);
+  assert.ok(r.exists, '同名先詢問');
+  r = JSON.parse(JSON.stringify(env.fn('saveRubricToLibrary')('動畫', { criteria: [{ name: '劇情', max: 10 }] }, true)));
+  assert.strictEqual(r.list.find((x) => x.name === '動畫').rubric.criteria[0].max, 10);
+  list = JSON.parse(JSON.stringify(env.fn('deleteSavedRubric')('小遊戲')));
+  assert.deepStrictEqual(list.map((x) => x.name), ['小遊戲（2）', '動畫']);
+  // 刪除後不會因為作業設定又跑回來
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(env.fn('listSavedRubrics')())).map((x) => x.name), ['小遊戲（2）', '動畫']);
+  assert.ok(env.fn('getAssignmentConfig')('c1', 'w1').rubric, '作業設定不受影響');
+  assert.throws(() => env.fn('saveRubricToLibrary')('', { criteria: [{ name: 'x', max: 1 }] }, false));
 });
 
 /* ---------- Mail ---------- */

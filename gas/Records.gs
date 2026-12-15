@@ -79,8 +79,42 @@ function getAssignmentConfig(courseId, courseWorkId) {
   };
 }
 
-/** 列出已存的量表，供新作業套用 */
-function listSavedRubrics() {
+/* ---------- 量表庫 ---------- */
+var LIB_SHEET_ = '量表庫';
+var LIB_HEADER_ = ['名稱', '量表(JSON)', '準則數', '總分', '更新時間'];
+
+/** 量表庫工作表；第一次建立時把各作業已用過的量表（不重複）搬進來 */
+function libSheet_() {
+  var ss = getRecordSpreadsheet_();
+  var sh = ss.getSheetByName(LIB_SHEET_);
+  if (sh) return sh;
+  sh = ss.insertSheet(LIB_SHEET_, 1);
+  sh.getRange(1, 1, 1, LIB_HEADER_.length).setValues([LIB_HEADER_]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  var legacy = legacyRubrics_();
+  var names = {};
+  var rows = legacy.map(function (x) {
+    var name = uniqueName_(String(x.title || '未命名量表'), names);
+    names[name] = true;
+    return libRow_(name, x.rubric);
+  });
+  if (rows.length) sh.getRange(2, 1, rows.length, LIB_HEADER_.length).setValues(rows);
+  return sh;
+}
+
+function uniqueName_(name, used) {
+  if (!used[name]) return name;
+  for (var i = 2; ; i++) if (!used[name + '（' + i + '）']) return name + '（' + i + '）';
+}
+
+function libRow_(name, rubric) {
+  var crit = rubric.criteria || [];
+  return [name, JSON.stringify({ criteria: crit }), crit.length,
+    crit.reduce(function (a, c) { return a + (Number(c.max) || 0); }, 0), new Date()];
+}
+
+/** 舊版：從「作業設定」讀出各作業用過的量表（同名同內容只留一份） */
+function legacyRubrics_() {
   var sh = configSheet_();
   var last = sh.getLastRow();
   if (last < 2) return [];
@@ -91,12 +125,54 @@ function listSavedRubrics() {
       try { return { title: v[3], rubric: JSON.parse(v[5]) }; } catch (e) { return null; }
     })
     .filter(function (x) {
-      if (!x) return false;
+      if (!x || !x.rubric || !x.rubric.criteria) return false;
       var k = x.title + JSON.stringify(x.rubric.criteria);
       if (seen[k]) return false;
       seen[k] = true;
       return true;
     });
+}
+
+/** 列出量表庫，供評分頁與建立作業套用。title 與 name 相同（舊前端用 title） */
+function listSavedRubrics() {
+  var sh = libSheet_();
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, 2).getValues()
+    .map(function (v) {
+      try { return v[0] ? { name: String(v[0]), title: String(v[0]), rubric: JSON.parse(v[1]) } : null; } catch (e) { return null; }
+    })
+    .filter(Boolean);
+}
+
+/** 存入量表庫；同名時 overwrite 為 true 才覆蓋，否則回報 exists */
+function saveRubricToLibrary(name, rubric, overwrite) {
+  name = String(name || '').trim();
+  if (!name) throw new Error('請輸入量表名稱');
+  validateRubric_(rubric);
+  var sh = libSheet_();
+  var row = findLibRow_(sh, name);
+  if (row > 0 && !overwrite) return { exists: true, list: listSavedRubrics() };
+  var values = [libRow_(name, rubric)];
+  if (row > 0) sh.getRange(row, 1, 1, LIB_HEADER_.length).setValues(values);
+  else sh.appendRow(values[0]);
+  return { ok: true, list: listSavedRubrics() };
+}
+
+/** 從量表庫刪除整份量表（不影響已套用這份量表的作業與紀錄） */
+function deleteSavedRubric(name) {
+  var sh = libSheet_();
+  var row = findLibRow_(sh, String(name));
+  if (row > 0) sh.deleteRow(row);
+  return listSavedRubrics();
+}
+
+function findLibRow_(sh, name) {
+  var last = sh.getLastRow();
+  if (last < 2) return -1;
+  var vals = sh.getRange(2, 1, last - 1, 1).getValues();
+  for (var i = 0; i < vals.length; i++) if (String(vals[i][0]) === name) return i + 2;
+  return -1;
 }
 
 function recordSheetName_(title, courseName) {
@@ -155,6 +231,7 @@ function saveResults(meta, rows) {
   var records = readResultSheet_(sh);
   var order = Object.keys(records);
   var now = new Date();
+  var archived = [];
   rows.forEach(function (r) {
     var id = String(r.submissionId);
     var reasons = (r.reasons || []).map(function (x, i) {
@@ -172,9 +249,12 @@ function saveResults(meta, rows) {
     rec['各項評分理由'] = reasons; rec['說明文件檢查'] = r.docCheck || '';
     rec['成績寫入'] = r.gradeStatus || ''; rec['評語寄送'] = r.mailStatus || '';
     rec['更新時間'] = now;
-    if (!records[id]) order.push(id);
+    var old = records[id];
+    if (old && gradingChanged_(old, rec)) archived.push(historyRow_(cfg, old, now));
+    if (!old) order.push(id);
     records[id] = rec;
   });
+  if (archived.length) appendHistory_(ss, archived);
 
   var table = [header].concat(order.map(function (id) {
     var rec = records[id];
@@ -192,7 +272,60 @@ function saveResults(meta, rows) {
   sh.getRange(1, 1, table.length, header.length).setValues(table);
   sh.getRange(1, 1, 1, header.length).setFontWeight('bold');
   sh.setFrozenRows(1);
-  return { url: ss.getUrl() + '#gid=' + sh.getSheetId(), saved: rows.length };
+  return { url: ss.getUrl() + '#gid=' + sh.getSheetId(), saved: rows.length, archived: archived.length };
+}
+
+/* ---------- 評分歷程：重新評分時保留被取代的舊版本 ---------- */
+var HISTORY_SHEET_ = '評分歷程';
+var HISTORY_HEADER_ = ['取代時間', '班級', '作業名稱', 'submissionId', '學生', '檔案', '量表總分', '最終成績',
+  '各項分數', '給學生的評語', '老師備註', '各項評分理由', '說明文件檢查', '成績寫入', '評語寄送', '原評分時間', '班級ID', '作業ID'];
+
+/** 分數、總分、最終成績或評語有變才算重新評分（寫入成績、寄信後的重存不算） */
+function gradingChanged_(a, b) {
+  var keys = {};
+  Object.keys(a.scoreMap || {}).concat(Object.keys(b.scoreMap || {})).forEach(function (k) { keys[k] = true; });
+  var norm = function (x) { return x === undefined || x === null ? '' : String(x); };
+  for (var k in keys) if (norm(a.scoreMap[k]) !== norm(b.scoreMap[k])) return true;
+  return ['量表總分', '最終成績', '給學生的評語'].some(function (h) { return norm(a[h]) !== norm(b[h]); });
+}
+
+function historyRow_(cfg, rec, now) {
+  var scores = Object.keys(rec.scoreMap || {}).map(function (k) {
+    return k + '：' + (rec.scoreMap[k] === '' || rec.scoreMap[k] === undefined ? '－' : rec.scoreMap[k]);
+  }).join('\n');
+  var g = function (h) { return rec[h] === undefined ? '' : rec[h]; };
+  return [now, cfg.courseName || '', cfg.title || '', String(rec.submissionId || ''), g('學生'), g('檔案'),
+    g('量表總分'), g('最終成績'), scores, g('給學生的評語'), g('老師備註'), g('各項評分理由'),
+    g('說明文件檢查'), g('成績寫入'), g('評語寄送'), g('更新時間'), String(cfg.courseId), String(cfg.courseWorkId)];
+}
+
+function appendHistory_(ss, rows) {
+  var sh = ss.getSheetByName(HISTORY_SHEET_);
+  if (!sh) {
+    sh = ss.insertSheet(HISTORY_SHEET_);
+    sh.getRange(1, 1, 1, HISTORY_HEADER_.length).setValues([HISTORY_HEADER_]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.getRange('D:D').setNumberFormat('@');
+    sh.getRange('Q:R').setNumberFormat('@');
+  }
+  sh.getRange(sh.getLastRow() + 1, 1, rows.length, HISTORY_HEADER_.length).setValues(rows);
+}
+
+/** 某位學生在這份作業被取代的舊評分（新的在前） */
+function loadHistory(courseId, courseWorkId, submissionId) {
+  var cfg = getAssignmentConfig(courseId, courseWorkId);
+  if (!cfg) return [];
+  var ss = getRecordSpreadsheet_();
+  var sh = ss.getSheetByName(HISTORY_SHEET_);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var data = sh.getRange(2, 1, sh.getLastRow() - 1, HISTORY_HEADER_.length).getValues();
+  return data.filter(function (v) {
+    return String(v[3]) === String(submissionId) && String(v[16]) === String(courseId) && String(v[17]) === String(courseWorkId);
+  }).map(function (v) {
+    var o = {};
+    HISTORY_HEADER_.forEach(function (h, j) { o[h] = v[j] instanceof Date ? Utilities.formatDate(v[j], 'Asia/Taipei', 'yyyy/MM/dd HH:mm') : v[j]; });
+    return o;
+  }).reverse();
 }
 
 /** 讀回先前儲存的結果，讓老師可以接續評分。scoreMap 以準則名稱為鍵。 */
