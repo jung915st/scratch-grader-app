@@ -19,12 +19,14 @@ const DB = {
 const rubric = {criteria:[{name:'角色控制與動作設計',max:20,description:''},{name:'NPC隨機移動與碰撞偵測',max:20,description:''},{name:'計分與計時變數應用',max:20,description:''},{name:'造型切換與條件判斷',max:5,description:''}]};
 DB.lib = [{name:'六上期中作業-小遊戲', rubric}];
 const impl = {
-  getBootstrap: () => ({version:'0.4.0', user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses, presets: listRubricPresets()}),
+  getBootstrap: () => ({version:'0.4.0', user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses, presets: listRubricPresets(), demos: [{name:'期中作業.sb3', keyword:'期中', fingerprint:'a'}, {name:'L4作業示範.sb3', keyword:'期末', fingerprint:'b'}]}),
   createClassroomRubric: () => ({ok:true, id:'r1'}),
   getSettings: () => ({hasGeminiKey:true, geminiModel:'gemini-3.6-flash', recordUrl:'', mailSender:'資訊老師', mailSignature:'資訊老師 敬上', mailIncludeScores:true}),
   listSavedRubrics: () => DB.lib.map((x) => ({name: x.name, title: x.name, rubric: x.rubric})),
   saveRubricToLibrary: (name, r, ow) => { const i = DB.lib.findIndex((x) => x.name === name); if (i >= 0 && !ow) return {exists:true, list: impl.listSavedRubrics()}; if (i >= 0) DB.lib[i].rubric = r; else DB.lib.push({name, rubric: r}); return {ok:true, list: impl.listSavedRubrics()}; },
   deleteSavedRubric: (name) => { DB.lib = DB.lib.filter((x) => x.name !== name); return impl.listSavedRubrics(); },
+  addDemoFile: (r) => [{name:r.name, keyword:r.keyword, fingerprint:'c'}],
+  removeDemoFile: () => [],
   loadHistory: () => [{'取代時間':'2026/12/15 11:55', '原評分時間':'2026/12/05 18:38', '量表總分':60, '最終成績':60, '各項分數':'角色控制與動作設計：20\\nNPC隨機移動與碰撞偵測：10', '給學生的評語':'舊的評語'}],
   listCourseWork: (c) => DB.works[c] || [],
   listSubmissions: () => DB.subs,

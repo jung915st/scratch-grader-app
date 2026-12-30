@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
+const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
 let passed = 0;
@@ -45,13 +46,18 @@ function makeEnv() {
     PropertiesService: { getUserProperties: () => ({ getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
     SpreadsheetApp: { create: () => ss, openById: () => ss },
     UrlFetchApp: { fetch: (url, o) => { env.lastFetch = { url, body: o.payload ? JSON.parse(o.payload) : null }; return env.fetchReply(url, o); } },
-    Utilities: { formatDate: () => '+08:00', sleep: () => {} },
+    Utilities: {
+      formatDate: () => '+08:00', sleep: () => {}, DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 },
+      computeDigest: (a, text) => Array.from(crypto.createHash('sha256').update(text, 'utf8').digest()).map((b) => (b > 127 ? b - 256 : b)), // 與 Apps Script 相同，回傳有號位元組
+      base64Decode: (b64) => b64, newBlob: (data) => ({ data, setContentType() {} }),
+      unzip: (blob) => [{ getName: () => 'project.json', getDataAsString: () => blob.data }]
+    },
     ScriptApp: { getOAuthToken: () => 'tok' },
     Session: { getScriptTimeZone: () => 'Asia/Taipei' },
     MailApp: { getRemainingDailyQuota: () => 100, sendEmail: (m) => env.sent.push(m) }
   };
   vm.createContext(ctx);
-  for (const f of ['Features', 'Docs', 'Presets', 'Settings', 'Gemini', 'Classroom', 'Records', 'Mail', 'Code']) {
+  for (const f of ['Features', 'Docs', 'Demo', 'Presets', 'Settings', 'Gemini', 'Classroom', 'Records', 'Mail', 'Code']) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f + '.gs'), 'utf8'), ctx, { filename: f + '.gs' });
   }
   env.ctx = ctx; env.props = props;
@@ -560,6 +566,86 @@ test('ODT 說明文件：段落、表格、合併儲存格、空白、圖片、�
   const a = env.fn('analyzeDocument')(r);
   assert.strictEqual(a.type, 'animation');
   assert.strictEqual(a.title, '小貓的一天');
+});
+
+/* ---------- 示範檔保底分數 ---------- */
+/** 期中（只有程式準則）與期末（含說明文件準則）量表，fixtureProject 登記為示範檔 */
+function demoEnv() {
+  const env = makeEnv();
+  env.props.GEMINI_API_KEY = 'k';
+  env.fn('addDemoFile')({ name: '示範.sb3', keyword: '期', base64: JSON.stringify(fixtureProject()) });
+  env.mid = { title: '六上期中作業', maxPoints: 100, criteria: [{ name: '程式', max: 100 }] };
+  env.fin = { title: '六上期末作業', maxPoints: 100, criteria: [{ name: '程式', max: 70 }, { name: '文件', max: 30, target: 'doc' }] };
+  env.fetchReply = () => { throw new Error('不應呼叫 Gemini'); };
+  env.grade = (project, rubric, doc) => {
+    // 說明文件以分析結果代替檔案：{chars, images}，{error} 代表無法讀取
+    env.ctx.loadAndAnalyzeDoc_ = () => {
+      if (doc.error) throw new Error(doc.error);
+      return { analysis: { text: '', title: '', fields: [], checks: [], imageRefs: [], stats: { chars: doc.chars, images: doc.images || 0 } }, images: [], skippedImages: 0 };
+    };
+    return env.fn('analyzeAndGrade')({ base64: JSON.stringify(project), docFileId: doc ? 'd1' : '', rubric, grade: true }).grading;
+  };
+  return env;
+}
+
+test('示範檔：期中 75、期末附空白說明文件 75、沒有說明文件 70，都不呼叫 Gemini', () => {
+  const env = demoEnv();
+  assert.strictEqual(env.grade(fixtureProject(), env.mid, null).total, 75);
+  assert.strictEqual(env.grade(fixtureProject(), env.fin, { chars: 0 }).total, 75);
+  const noDoc = env.grade(fixtureProject(), env.fin, null);
+  assert.strictEqual(noDoc.total, 70);
+  assert.ok(noDoc.fixed && noDoc.comment && /示範\.sb3/.test(noDoc.teacherNote) && /沒有繳交說明文件/.test(noDoc.teacherNote));
+  const pdf = env.grade(fixtureProject(), env.fin, { error: '不是 .docx' });
+  assert.strictEqual(pdf.total, 75);
+  assert.ok(/請老師確認/.test(pdf.teacherNote));
+  assert.strictEqual(env.grade(fixtureProject(), Object.assign({}, env.mid, { maxPoints: 50 }), null).total, 38);
+});
+
+test('示範檔：另存、移動、變數值改變仍算示範檔；改積木或造型、作業不適用時照量表評分', () => {
+  const env = demoEnv();
+  const resaved = fixtureProject();
+  resaved.targets.reverse();
+  resaved.targets.forEach((t) => { t.x = 99; Object.values(t.blocks).forEach((b) => { b.x = 5; b.y = -7; }); });
+  resaved.targets.find((t) => t.isStage).variables.v1[1] = 3;
+  resaved.meta = { agent: 'other' };
+  assert.strictEqual(env.grade(resaved, env.mid, null).total, 75);
+
+  let calls = 0;
+  env.fetchReply = (...a) => { calls++; return okReply({ criteria: [{ name: '程式', score: 40, reason: 'r' }], comment: 'c', teacherNote: '' })(...a); };
+  const code = fixtureProject();
+  code.targets[0].blocks.s2.inputs.VALUE = [1, [10, '61']];
+  const art = fixtureProject();
+  art.targets[0].costumes[0] = { assetId: 'new' };
+  for (const p of [code, art]) {
+    const r = env.grade(p, env.mid, null);
+    assert.ok(!r.fixed && r.floor === undefined);
+    assert.strictEqual(r.total, 40);
+  }
+  assert.ok(!env.grade(fixtureProject(), Object.assign({}, env.mid, { title: '平時練習' }), null).fixed);
+  assert.strictEqual(calls, 3);
+});
+
+test('示範檔＋自己寫的說明文件：照量表評分，另給 75 分下限', () => {
+  const env = demoEnv();
+  env.fetchReply = okReply({ criteria: [{ name: '程式', score: 40, reason: '' }, { name: '文件', score: 20, reason: '' }], comment: 'c', teacherNote: 'AI 備註' });
+  for (const doc of [{ chars: 200 }, { chars: 0, images: 1 }]) {
+    const r = env.grade(fixtureProject(), env.fin, doc);
+    assert.ok(!r.fixed);
+    assert.strictEqual(r.total, 60);
+    assert.strictEqual(r.floor, 75);
+    assert.ok(/請老師確認/.test(r.teacherNote) && /AI 備註/.test(r.teacherNote));
+  }
+});
+
+test('示範檔清單：內建三個、重複登記不重複、可刪除、空白專案不能登記', () => {
+  const env = makeEnv();
+  assert.deepStrictEqual(Array.from(env.fn('listDemoFiles')(), (d) => d.name), ['期中作業.sb3', 'L4作業示範.sb3', 'L5作業示範.sb3']);
+  const req = { name: 'a.sb3', keyword: ' 期末 ', base64: JSON.stringify(fixtureProject()) };
+  env.fn('addDemoFile')(req);
+  const list = env.fn('addDemoFile')(Object.assign({}, req, { name: 'b.sb3' }));
+  assert.deepStrictEqual(Array.from(list, (d) => d.name), ['期中作業.sb3', 'L4作業示範.sb3', 'L5作業示範.sb3', 'b.sb3']);
+  assert.strictEqual(env.fn('removeDemoFile')(list[3].fingerprint, '期末').length, 3);
+  assert.throws(() => env.fn('addDemoFile')({ name: 'x.sb3', base64: JSON.stringify({ targets: [{ isStage: true, name: 'Stage', blocks: {} }] }) }), /沒有任何積木/);
 });
 
 console.log('\n' + passed + ' passed' + (process.exitCode ? ', some FAILED' : ''));

@@ -5,7 +5,7 @@
  * 名稱不以底線結尾的函式；以底線結尾的函式為內部使用，前端無法呼叫。
  */
 
-const APP_VERSION = '0.5.0';
+const APP_VERSION = '0.6.0';
 
 function doGet() {
   return HtmlService.createTemplateFromFile('index')
@@ -27,14 +27,15 @@ function getBootstrap() {
     user: Session.getActiveUser().getEmail(),
     settings: getSettings(),
     courses: listCourses(),
-    presets: listRubricPresets()
+    presets: listRubricPresets(),
+    demos: listDemoFiles()
   };
 }
 
 /**
  * 分析一位學生的 .sb3 與程式說明文件，並（可選）交給 Gemini 評分。前端每位學生呼叫一次，避免 6 分鐘執行上限。
  * @param {Object} req {fileId?, base64?, fileName?, docFileId?, docBase64?, docName?, redact?:string[],
- *                      rubric?, label?, grade?:boolean, extraInstruction?}
+ *                      rubric? {title, description, maxPoints, criteria}, label?, grade?:boolean, extraInstruction?}
  */
 function analyzeAndGrade(req) {
   var blob = null;
@@ -46,7 +47,8 @@ function analyzeAndGrade(req) {
   var hasDocFile = !!(req.docFileId || req.docBase64);
   if (!blob && !hasDocFile) throw new Error('沒有提供檔案');
 
-  var features = blob ? analyzeSb3Blob_(blob) : null;
+  var project = blob ? readSb3Project_(blob) : null;
+  var features = project ? extractFeatures(project) : null;
   var doc = null, docError = '';
   if (hasDocFile) {
     try {
@@ -63,7 +65,13 @@ function analyzeAndGrade(req) {
     grading: null
   };
   if (req.grade) {
-    out.grading = gradeWithGemini_(features, req.rubric, req.label || '學生', req.extraInstruction || '', doc, { docError: docError });
+    validateRubric_(req.rubric);
+    var demo = project ? findDemo_(project, req.rubric.title) : null;
+    if (demo) out.grading = demoGrading_(demo, req.rubric, doc, docError);
+    if (!out.grading) {
+      out.grading = gradeWithGemini_(features, req.rubric, req.label || '學生', req.extraInstruction || '', doc, { docError: docError });
+      if (demo) applyDemoFloor_(out.grading, demo, req.rubric);
+    }
   }
   return out;
 }
@@ -83,7 +91,8 @@ function redactDoc_(analysis, names) {
   analysis.checks.forEach(function (c) { c.detail = fix(c.detail); });
 }
 
-function analyzeSb3Blob_(blob) {
+/** 讀出 .sb3 的 project.json */
+function readSb3Project_(blob) {
   blob.setContentType('application/zip');
   var files;
   try {
@@ -93,7 +102,7 @@ function analyzeSb3Blob_(blob) {
   }
   var pj = files.filter(function (f) { return f.getName() === 'project.json'; })[0];
   if (!pj) throw new Error('找不到 project.json，檔案可能不是 Scratch 3 專案');
-  return extractFeatures(JSON.parse(pj.getDataAsString('UTF-8')));
+  return JSON.parse(pj.getDataAsString('UTF-8'));
 }
 
 /** 給前端顯示用的精簡摘要 */

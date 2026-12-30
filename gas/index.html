@@ -334,6 +334,25 @@
         <div>Gemini：<span :class="['badge', st.check.gemini.ok ? 'ok' : 'bad']">{{ st.check.gemini.ok ? '金鑰有效，' + st.check.gemini.models + ' 個模型可用' : st.check.gemini.error }}</span></div>
         <div>今日剩餘寄信額度：{{ st.check.mailQuota ?? '未知' }}</div>
       </div>
+      <div class="card" style="margin-top:12px">
+        <h2>示範檔保底分數</h2>
+        <p class="small muted">學生直接繳交下列示範檔（沒有修改積木或造型，檔名不同也可以）時，不交給 AI，直接給固定分數：作業只需要作品檔時 75 分；量表有「說明文件」準則時，附空白說明文件 75 分、沒有說明文件 70 分。說明文件有自己填寫時照量表評分，最終成績不低於 75 分。</p>
+        <table class="grid" v-if="st.demos.length">
+          <thead><tr><th>示範檔</th><th>適用作業（名稱包含）</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="d in st.demos" :key="d.fingerprint + d.keyword">
+              <td>{{ d.name }}</td>
+              <td>{{ d.keyword || '所有作業' }}</td>
+              <td><button class="link" style="color:var(--bad)" @click="removeDemo(d)" :disabled="busy">刪除</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="muted">沒有登記示範檔。</p>
+        <div class="row" style="margin-top:10px">
+          <label class="field">適用作業名稱包含（空白＝所有作業）<input type="text" v-model="st.demoKeyword" placeholder="例如：期末"></label>
+          <label class="btn" style="cursor:pointer;align-self:flex-end">新增示範檔（.sb3）…<input type="file" accept=".sb3" hidden @change="addDemo" :disabled="busy"></label>
+        </div>
+      </div>
     </section>
   </main>
 
