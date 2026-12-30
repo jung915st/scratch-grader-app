@@ -745,6 +745,11 @@ test('AI 產生量表：配分與等級由程式校正、說明文件配分固�
   assert.deepStrictEqual(rev[0].levels.map((l) => [l.min, l.max]), [[50, 60], [1, 49], [0, 0]]);
   assert.strictEqual(rev[0].levels[0].description, 'x2');
   assert.strictEqual(rev[1].levels.length, 6);
+  // AI 自行增減等級時沿用原本的等級；老師要求改等級數時才採用
+  reply.criteria[0].levels = lv(3);
+  const revise = (instruction) => plainOf(env.fn('generateRubric')({ title: 't', total: 100, levels: 5, current, instruction })).rubric.criteria[0].levels;
+  assert.deepStrictEqual(revise('簡單一點').map((l) => [l.title, l.min, l.max, l.description]), [['優', 50, 60, 'x'], ['良', 1, 49, 'y'], ['未填寫／未製作', 0, 0, '不予計分']]);
+  assert.deepStrictEqual(revise('計分改成 3 級').map((l) => [l.title, l.max]), [['L0', 60], ['L1', 40], ['L2', 20], ['未填寫／未製作', 0]]);
 
   assert.throws(() => env.fn('generateRubric')({ title: '', total: 100 }), /作業名稱/);
   assert.throws(() => env.fn('generateRubric')({ title: 'a', total: 100, docPoints: 100 }), /小於總分/);

@@ -164,7 +164,7 @@ function rubricUserPrompt_(s) {
       };
     })), '', '# 老師要的修改', s.instruction, '',
     '請輸出修改後的完整量表。沒有提到的準則、配分與文字請原樣保留。各項 max 合計 ' + s.total + ' 分。',
-    '每個準則的等級數與目前的量表相同；目前沒有等級的準則寫 ' + s.levels + ' 級（' + titles.join('、') + '）。');
+    '除非老師要求改變等級數，每個準則的等級數與目前的量表相同；目前沒有等級的準則寫 ' + s.levels + ' 級（' + titles.join('、') + '）。');
     return out.filter(function (x) { return x !== ''; }).join('\n');
   }
   var program = s.total - s.docPoints;
@@ -226,6 +226,9 @@ function normalizeGeneratedRubric_(json, s) {
     var levels = (c.levels || []).filter(function (l) { return l && (l.title || l.description); }).map(function (l, i, all) {
       return { title: !s.current && all.length === titles.length ? titles[i] : String(l.title || '').trim(), description: String(l.description || '').trim() };
     });
+    var old = s.current && !/級/.test(s.instruction) ? positiveLevels_(s.current.criteria, name) : [];
+    // 老師沒有要求改等級，AI 卻多寫或少寫：沿用原本的等級
+    if (old.length && old.length !== levels.length) levels = old.map(function (l) { return { title: l.title, description: l.description || '' }; });
     if (!levels.length) levels = titles.map(function (t) { return { title: t, description: '' }; });
     return {
       name: name,
@@ -254,13 +257,18 @@ function normalizeGeneratedRubric_(json, s) {
   return rubric;
 }
 
+/** 某個準則目前 0 分以外的等級；找不到同名準則時為空陣列 */
+function positiveLevels_(criteria, name) {
+  var c = criteria.filter(function (x) { return x.name === name; })[0];
+  return ((c && c.levels) || []).filter(function (l) { return Number(l.max) > 0; });
+}
+
 /** 修改量表時，配分與等級數都沒變的準則沿用老師原本設定的分數區間 */
 function keepRanges_(list, before) {
   list.forEach(function (c) {
-    var old = before.filter(function (o) { return o.name === c.name && Number(o.max) === c.max && o.levels && o.levels.length; })[0];
-    if (!old) return;
-    var body = old.levels.filter(function (l) { return Number(l.max) > 0; });
-    if (body.length !== c.levels.length - 1) return;
+    if (!before.some(function (o) { return o.name === c.name && Number(o.max) === c.max; })) return;
+    var body = positiveLevels_(before, c.name);
+    if (!body.length || body.length !== c.levels.length - 1) return;
     body.forEach(function (l, i) { c.levels[i].min = Number(l.min); c.levels[i].max = Number(l.max); });
   });
 }
