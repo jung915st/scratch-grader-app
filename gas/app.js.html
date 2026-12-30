@@ -33,6 +33,7 @@
   const RubricEditor = {
     props: ['rubric'],
     template: '#rubric-editor',
+    data() { return { open: -1 }; },
     computed: {
       hasDoc() { return this.rubric.criteria.some((c) => c.target === 'doc'); },
       presets() { return PRESETS.value; }
@@ -56,9 +57,25 @@
           p.rubric.criteria.filter((c) => c.target === 'doc' && !have.has(c.name)).forEach((c) => list.push(copy(c)));
         }
       },
+      levelsStale(c) { return !!(c.levels && c.levels.length) && Number(c.levels[0].max) !== Number(c.max); },
+      /** 展開某一項的等級；沒有等級時先建立空白的 5 級 */
+      async editLevels(c, i) {
+        if (this.open === i) { this.open = -1; return; }
+        if (!c.levels || !c.levels.length) {
+          if (!(c.max > 0)) return;
+          c.levels = await call('blankLevels', c.max, 5);
+        }
+        this.open = i;
+      },
+      async recalcLevels(c) { if (c.max > 0) c.levels = await call('rangeLevels', c.levels, c.max); },
+      addLevel(c) {
+        const at = c.levels.findIndex((l) => Number(l.max) === 0);
+        c.levels.splice(at < 0 ? c.levels.length : at, 0, { title: '', min: 1, max: 1, description: '' });
+      },
+      removeCriterion(i) { this.rubric.criteria.splice(i, 1); this.open = -1; },
       levelsSummary(c) {
         if (!c.levels || !c.levels.length) return '';
-        if (Number(c.levels[0].max) !== Number(c.max)) return '滿分已修改，等級分數不再套用';
+        if (this.levelsStale(c)) return '最高等級的分數和滿分不同，評分時不會套用。請按「編輯等級」→「重算分數」';
         return c.levels.map((l) => l.title + ' ' + (l.min === l.max ? l.max : l.min + '–' + l.max)).join('／');
       }
     }
@@ -224,6 +241,13 @@
       });
 
       /* ---------- 設定頁狀態 ---------- */
+      /* ---------- 量表助手狀態 ---------- */
+      const h = reactive({
+        courseIds: [], works: [], picked: [], loaded: false, configured: [],
+        title: '', type: 'game', grade: '六年級', description: '', concepts: [], total: 100, docPoints: 0, levels: 5, extra: '',
+        rubric: null, note: '', instruction: '', toDescription: false, results: {}, sheet: null, auto: null
+      });
+
       const st = reactive({ geminiKey: '', geminiModel: '', mailSender: '', mailSignature: '', mailIncludeScores: true, models: [], customModel: false, check: null, demos: [], demoKeyword: '' });
       /** 模型清單：Gemini 系列在前，版本新的在前 */
       const modelOptions = computed(() => st.models.slice().sort((a, b) => {
@@ -596,12 +620,12 @@
       }
 
       /* 量表庫：套用、存入、整份刪除、從檔案匯入、匯出 */
-      function openLib(target) { dlg.lib = { target, name: target === 'grade' && work.value ? work.value.title : (cw.title || ''), exportText: '', exportName: '' }; }
-      function libRubric() { return dlg.lib.target === 'grade' ? g.rubric : cw.rubric; }
+      function openLib(target) { dlg.lib = { target, name: target === 'grade' && work.value ? work.value.title : ((target === 'helper' ? h.title : cw.title) || ''), exportText: '', exportName: '' }; }
+      function libRubric() { return dlg.lib.target === 'grade' ? g.rubric : dlg.lib.target === 'helper' ? (h.rubric || { criteria: [] }) : cw.rubric; }
       function libApply(e) {
         const cur = libRubric();
         if (cur.criteria.some((c) => c.name) && !confirm('以「' + e.name + '」取代目前的量表？')) return;
-        if (dlg.lib.target === 'grade') { g.rubric = plain(e.rubric); resizeScores(); } else cw.rubric = plain(e.rubric);
+        if (dlg.lib.target === 'grade') { g.rubric = plain(e.rubric); resizeScores(); } else if (dlg.lib.target === 'helper') setHelperRubric(e.rubric); else cw.rubric = plain(e.rubric);
         dlg.lib = null;
       }
       async function libSave(name, rubric) {
@@ -730,6 +754,135 @@
         });
       }
 
+      /* ---------- 量表助手 ---------- */
+      const CONCEPTS = ['角色用鍵盤或滑鼠操作', '順序與事件', '重複執行（迴圈）', '條件判斷', '碰撞偵測', '變數：計分', '變數：計時或生命', '廣播訊息', '分身', '造型或背景切換', '隨機', '開始與結束流程', '對話與故事', '創意設計'];
+      /** 同名的作業（通常是同一份作業發到多個班）歸成一組 */
+      const workGroups = computed(() => {
+        const map = new Map();
+        h.works.forEach((w) => { if (!map.has(w.title)) map.set(w.title, { title: w.title, works: [] }); map.get(w.title).works.push(w); });
+        return [...map.values()];
+      });
+      const pickedWorks = computed(() => h.works.filter((w) => h.picked.includes(w.key)));
+      const pickedByApp = computed(() => pickedWorks.value.filter((w) => w.byApp).length);
+
+      async function loadHelperWorks() {
+        if (!h.courseIds.length) return say('請先勾選班級', true);
+        await run(async () => {
+          const ids = h.courseIds.slice();
+          const [configured, ...lists] = await Promise.all([call('listConfiguredWorks')].concat(ids.map((id) => call('listCourseWork', id))));
+          h.configured = configured;
+          h.works = lists.flatMap((list, i) => list.map((w) => ({
+            ...w, courseId: ids[i], courseName: (courses.value.find((c) => c.id === ids[i]) || {}).name || ids[i], key: ids[i] + '/' + w.id
+          })));
+          h.picked = h.picked.filter((k) => h.works.some((w) => w.key === k));
+          h.loaded = true; h.results = {};
+        });
+      }
+      function toggleGroup(grp) {
+        const keys = grp.works.map((w) => w.key);
+        const all = keys.every((k) => h.picked.includes(k));
+        h.picked = h.picked.filter((k) => !keys.includes(k)).concat(all ? [] : keys);
+        helperPrefill();
+      }
+      /** 用第一份選取的作業帶入名稱、說明、總分；老師改過的欄位不覆蓋 */
+      function helperPrefill() {
+        const w = pickedWorks.value[0];
+        if (!w) return;
+        const next = {
+          title: w.title, description: w.description || '', total: w.maxPoints || 100,
+          type: /動畫/.test(w.title) ? 'animation' : /遊戲/.test(w.title) ? 'game' : h.type,
+          docPoints: /說明文件/.test(w.description || '') ? 15 : 0
+        };
+        const base = h.auto || { title: '', description: '', total: 100, type: 'game', docPoints: 0 };
+        Object.keys(next).forEach((k) => { if (h[k] === base[k]) h[k] = next[k]; else next[k] = base[k]; });
+        h.auto = next;
+      }
+      function setHelperRubric(r) { h.rubric = plain(r); h.sheet = null; h.results = {}; }
+      // 量表改過之後，先前產生的試算表就不是最新內容
+      watch(() => JSON.stringify(h.rubric), () => { h.sheet = null; h.results = {}; });
+
+      function helperSpec() {
+        return { title: h.title, type: h.type, grade: h.grade, description: h.description, concepts: h.concepts,
+          total: h.total, docPoints: h.docPoints, levels: h.levels, extra: h.extra };
+      }
+      async function helperGenerate() {
+        if (h.rubric && h.rubric.criteria.some((c) => c.name) && !confirm('重新產生會取代第 2 步目前的量表，確定嗎？')) return;
+        await run(async () => {
+          const res = await call('generateRubric', helperSpec());
+          setHelperRubric(res.rubric); h.note = res.note; h.instruction = '';
+          say('已產生 ' + res.rubric.criteria.length + ' 項準則，請檢查第 2 步的內容');
+        });
+      }
+      async function helperRevise() {
+        await run(async () => {
+          checkRubric(h.rubric);
+          const res = await call('generateRubric', { ...helperSpec(), total: rubricTotal(h.rubric), current: h.rubric, instruction: h.instruction });
+          setHelperRubric(res.rubric); h.note = res.note; h.instruction = '';
+          say('已依指示修改量表');
+        });
+      }
+      /** 從貓咪盃規準開始，並換算成指定的總分 */
+      async function helperFromPreset(ev) {
+        const p = PRESETS.value.find((x) => x.id === ev.target.value);
+        ev.target.value = '';
+        if (!p) return;
+        if (h.rubric && h.rubric.criteria.some((c) => c.name) && !confirm('以「' + p.title + '」取代目前的量表？')) return;
+        await run(async () => { setHelperRubric(await call('rescaleRubric', p.rubric, h.total)); h.note = ''; });
+      }
+      function helperFromSaved(ev) {
+        const r = savedRubrics.value[ev.target.value];
+        ev.target.value = '';
+        if (!r) return;
+        if (h.rubric && h.rubric.criteria.some((c) => c.name) && !confirm('以「' + r.name + '」取代目前的量表？')) return;
+        setHelperRubric(r.rubric); h.note = '';
+      }
+      async function helperRescale() {
+        await run(async () => { checkRubric(h.rubric); setHelperRubric(await call('rescaleRubric', h.rubric, h.total)); });
+      }
+      async function helperApply() {
+        await run(async () => {
+          checkRubric(h.rubric);
+          const list = pickedWorks.value;
+          const replaced = list.filter((w) => h.configured.includes(w.key)).length;
+          const live = h.toDescription ? list.filter((w) => w.byApp && w.state === 'PUBLISHED').length : 0;
+          const msg = '把這份量表設為 ' + list.length + ' 份作業的評分量表？' +
+            (replaced ? '\n其中 ' + replaced + ' 份已有量表，會被取代。已評分的作業會保留總分，但名稱不同的準則，舊的各項分數不會再顯示。' : '') +
+            (live ? '\n其中 ' + live + ' 份已發布，學生會看到更新後的作業說明。' : '');
+          if (!confirm(msg)) return;
+          const res = await call('addRubricToWorks', list.map((w) => ({ courseId: w.courseId, courseName: w.courseName, courseWorkId: w.id })), h.rubric, { description: h.toDescription });
+          const map = {};
+          res.forEach((x) => { map[x.courseId + '/' + x.courseWorkId] = x; });
+          h.results = map;
+          h.configured = [...new Set(h.configured.concat(res.filter((x) => x.ok).map((x) => x.courseId + '/' + x.courseWorkId)))];
+          // 評分頁正好開著其中一份作業時，一併換成新量表
+          const open = map[g.courseId + '/' + g.workId];
+          if (open && open.ok) { g.rubric = plain(h.rubric); resizeScores(); }
+          const bad = res.filter((x) => !x.ok || x.error).length;
+          say('已加到 ' + res.filter((x) => x.ok).length + ' 份作業' + (bad ? '，' + bad + ' 份有問題（見作業清單）' : ''), bad > 0);
+        });
+      }
+      async function helperSheet() {
+        await run(async () => {
+          checkRubric(h.rubric);
+          h.sheet = await call('createRubricSheet', h.title, h.rubric);
+          say('已建立匯入用試算表');
+        });
+      }
+      function copySheetUrl(ev) {
+        const box = ev.target.parentElement.querySelector('input');
+        box.select();
+        say(document.execCommand('copy') ? '已複製試算表網址' : '無法自動複製，請按 Ctrl+C', false);
+      }
+      function helperToCreate() {
+        cw.rubric = plain(h.rubric);
+        if (h.title) cw.title = h.title;
+        if (h.description) cw.description = h.description;
+        cw.maxPoints = rubricTotal(h.rubric);
+        cw.results = [];
+        tab.value = 'create';
+        say('已把量表帶到「建立作業」，請選班級後建立');
+      }
+
       /* ---------- 設定 ---------- */
       async function saveSettingsNow() {
         await run(async () => {
@@ -780,7 +933,8 @@
         loadWorks, openWork, rubricTotal, createClassroomRubricNow, shortName, applySavedRubric, applySavedRubricToCreate, saveRubric,
         recalc, selectWhere, stateText, onPick, onDrop, runGrading, saveSheet, openGradeDialog, doWriteGrades,
         openMailDialog, doSendMail, createWork, saveSettingsNow, clearKey, loadModels, checkNow, addDemo, removeDemo, sampleRubric,
-        toggleHistory, importRecords, openLib, libApply, libSaveCurrent, libDelete, libImport, libExport, isLocalOnly
+        toggleHistory, importRecords, openLib, libApply, presets: PRESETS, h, CONCEPTS, workGroups, pickedWorks, pickedByApp, loadHelperWorks, toggleGroup, helperPrefill,
+        helperGenerate, helperRevise, helperFromPreset, helperFromSaved, helperRescale, helperApply, helperSheet, copySheetUrl, helperToCreate, libSaveCurrent, libDelete, libImport, libExport, isLocalOnly
       };
     }
   });

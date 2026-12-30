@@ -57,7 +57,7 @@ function makeEnv() {
     MailApp: { getRemainingDailyQuota: () => 100, sendEmail: (m) => env.sent.push(m) }
   };
   vm.createContext(ctx);
-  for (const f of ['Features', 'Docs', 'Demo', 'Presets', 'Settings', 'Gemini', 'Classroom', 'Records', 'Mail', 'Code']) {
+  for (const f of ['Features', 'Docs', 'Demo', 'Presets', 'RubricHelper', 'Settings', 'Gemini', 'Classroom', 'Records', 'Mail', 'Code']) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f + '.gs'), 'utf8'), ctx, { filename: f + '.gs' });
   }
   env.ctx = ctx; env.props = props;
@@ -668,6 +668,157 @@ test('示範檔清單：內建三個、重複登記不重複、可刪除、空�
   assert.deepStrictEqual(Array.from(list, (d) => d.name), ['期中作業.sb3', 'L4作業示範.sb3', 'L5作業示範.sb3', 'b.sb3']);
   assert.strictEqual(env.fn('removeDemoFile')(list[3].fingerprint, '期末').length, 3);
   assert.throws(() => env.fn('addDemoFile')({ name: 'x.sb3', base64: JSON.stringify({ targets: [{ isStage: true, name: 'Stage', blocks: {} }] }) }), /沒有任何積木/);
+});
+
+/* ---------- 量表助手 ---------- */
+const plainOf = (x) => JSON.parse(JSON.stringify(x));
+const sumMax = (list) => list.reduce((a, c) => a + c.max, 0);
+
+test('等級區間：和貓咪盃規準一致、可保留說明、滿分小於等級數時不重複', () => {
+  const env = makeEnv();
+  const range = env.fn('rangeLevels');
+  env.fn('listRubricPresets')().forEach((p) => p.rubric.criteria.forEach((c) => {
+    assert.deepStrictEqual(plainOf(range(c.levels, c.max)), plainOf(c.levels), c.name);
+  }));
+  const r = plainOf(range([{ title: 'A', description: 'a' }, { title: 'B' }, { title: 'C' }, { title: '無', max: 0 }], 20));
+  assert.deepStrictEqual(r.map((l) => [l.min, l.max]), [[14, 20], [8, 13], [1, 7], [0, 0]]);
+  assert.strictEqual(r[0].description, 'a');
+  const small = plainOf(env.fn('blankLevels')(3, 5));
+  assert.strictEqual(new Set(small.map((l) => l.max)).size, small.length);
+  assert.strictEqual(small[0].max, 3);
+  assert.throws(() => range([], 0), /滿分/);
+});
+
+test('配分換算：合計正確、每項至少 1 分、等級一起換算', () => {
+  const env = makeEnv();
+  const fit = env.fn('fitPoints_');
+  assert.deepStrictEqual(plainOf(fit([30, 25, 15], 70)), [30, 25, 15]);
+  for (const [pts, total] of [[[30, 25, 15, 10, 10, 10], 50], [[1, 1, 98], 10], [[0, 0, 0], 10], [[33, 33, 33], 100], [[5, 100], 7]]) {
+    const out = plainOf(fit(pts, total));
+    assert.strictEqual(out.reduce((a, b) => a + b, 0), total, pts.join());
+    assert.ok(out.every((x) => Number.isInteger(x) && x >= 1), out.join());
+  }
+  assert.throws(() => fit([1, 1, 1], 2), /不夠/);
+  const cat = env.fn('listRubricPresets')()[1].rubric;
+  const r = plainOf(env.fn('rescaleRubric')(cat, 50));
+  assert.strictEqual(sumMax(r.criteria), 50);
+  r.criteria.forEach((c) => { assert.strictEqual(c.levels[0].max, c.max); assert.ok(c.levels[0].description); });
+  assert.strictEqual(cat.criteria[5].max, 25, '不改到原本的量表');
+});
+
+test('AI 產生量表：配分與等級由程式校正、說明文件配分固定、不送出舊的評分標準', () => {
+  const env = makeEnv();
+  env.fn('saveSettings')({ geminiKey: 'k' });
+  const lv = (n) => Array.from({ length: n }, (_, i) => ({ title: 'L' + i, description: '說明' + i }));
+  const reply = { note: '注意', criteria: [
+    { name: '文件清楚', target: 'doc', max: 50, description: 'd', levels: lv(4) },
+    { name: '計分', target: 'program', max: 50, description: 'a', levels: lv(4) },
+    { name: '計分', target: 'program', max: 30, description: 'b', levels: lv(4) },
+    { name: '流程', target: 'program', max: 10, description: 'c', levels: [] }] };
+  const ok = () => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(reply) }] } }] }) });
+  env.fetchReply = ok;
+  const spec = { title: '接球遊戲', type: 'game', total: 100, docPoints: 20, levels: 4, concepts: ['分身'], description: '做接球遊戲\n\n【評分標準】\n1. 舊準則（20 分）：舊說明' };
+  const res = plainOf(env.fn('generateRubric')(spec));
+  const c = res.rubric.criteria;
+  assert.strictEqual(res.note, '注意');
+  assert.deepStrictEqual(c.map((x) => x.name), ['計分', '計分（2）', '流程', '文件清楚']);
+  assert.strictEqual(sumMax(c), 100);
+  assert.strictEqual(sumMax(c.filter((x) => x.target === 'doc')), 20);
+  c.forEach((x) => {
+    assert.deepStrictEqual(x.levels.map((l) => l.title), ['優', '良', '尚可', '待加強', '未填寫／未製作']);
+    assert.strictEqual(x.levels[0].max, x.max);
+  });
+  const prompt = env.lastFetch.body.contents[0].parts[0].text;
+  assert.ok(prompt.includes('分身') && prompt.includes('合計 80 分') && prompt.includes('合計 20 分'));
+  assert.ok(!prompt.includes('舊準則'));
+
+  // 不收說明文件：AI 多給的文件準則拿掉
+  const noDoc = plainOf(env.fn('generateRubric')(Object.assign({}, spec, { docPoints: 0 }))).rubric.criteria;
+  assert.ok(noDoc.every((x) => x.target === 'program'));
+  assert.strictEqual(sumMax(noDoc), 100);
+  assert.ok(!/〔doc〕/.test(env.lastFetch.body.contents[0].parts[0].text));
+
+  // 修改模式：沿用老師自訂的分數區間，不強制文件比例
+  const current = { criteria: [{ name: '計分', max: 60, target: 'program', description: '', levels: [{ title: '優', min: 50, max: 60, description: 'x' }, { title: '良', min: 1, max: 49, description: 'y' }, { title: '無', min: 0, max: 0, description: '' }] }, { name: '流程', max: 40, target: 'program', description: '' }] };
+  reply.criteria = [{ name: '計分', target: 'program', max: 60, description: '新說明', levels: [{ title: '優', description: 'x2' }, { title: '良', description: 'y2' }] }, { name: '流程', target: 'doc', max: 40, description: '', levels: [] }];
+  const rev = plainOf(env.fn('generateRubric')({ title: 't', total: 100, levels: 5, current, instruction: '簡單一點' })).rubric.criteria;
+  assert.deepStrictEqual(rev[0].levels.map((l) => [l.min, l.max]), [[50, 60], [1, 49], [0, 0]]);
+  assert.strictEqual(rev[0].levels[0].description, 'x2');
+  assert.strictEqual(rev[1].levels.length, 6);
+  // AI 自行增減等級時沿用原本的等級；老師要求改等級數時才採用
+  reply.criteria[0].levels = lv(3);
+  const revise = (instruction) => plainOf(env.fn('generateRubric')({ title: 't', total: 100, levels: 5, current, instruction })).rubric.criteria[0].levels;
+  assert.deepStrictEqual(revise('簡單一點').map((l) => [l.title, l.min, l.max, l.description]), [['優', 50, 60, 'x'], ['良', 1, 49, 'y'], ['未填寫／未製作', 0, 0, '不予計分']]);
+  assert.deepStrictEqual(revise('計分改成 3 級').map((l) => [l.title, l.max]), [['L0', 60], ['L1', 40], ['L2', 20], ['未填寫／未製作', 0]]);
+
+  assert.throws(() => env.fn('generateRubric')({ title: '', total: 100 }), /作業名稱/);
+  assert.throws(() => env.fn('generateRubric')({ title: 'a', total: 100, docPoints: 100 }), /小於總分/);
+  assert.throws(() => env.fn('generateRubric')({ title: 'a', total: 100, current, instruction: ' ' }), /怎麼修改/);
+  reply.criteria = [];
+  assert.throws(() => env.fn('generateRubric')(spec), /不完整/);
+});
+
+test('作業說明的評分標準：取代舊的、保留其他文字', () => {
+  const env = makeEnv();
+  const w = env.fn('withRubricText_');
+  const r1 = { criteria: [{ name: '甲', max: 10, description: '第一行\n第二行' }, { name: '乙', max: 5, target: 'doc' }] };
+  const one = w('請上傳作品', r1);
+  assert.strictEqual(one, '請上傳作品\n\n【評分標準】\n1. 甲（10 分）：第一行 第二行\n2. ［說明文件］乙（5 分）');
+  const two = w(one + '\n\n遲交請先告訴老師', { criteria: [{ name: '丙', max: 15 }] });
+  assert.strictEqual(two, '請上傳作品\n\n遲交請先告訴老師\n\n【評分標準】\n1. 丙（15 分）');
+  assert.strictEqual(w('', { criteria: [{ name: '丙', max: 15 }] }), '【評分標準】\n1. 丙（15 分）');
+});
+
+test('Classroom 匯入用試算表：格式與 Classroom 匯出檔相同', () => {
+  const env = makeEnv();
+  const rubric = { criteria: [
+    { name: '=計分', max: 20, description: '分數正確', levels: [{ title: '良', min: 1, max: 10, description: '1-6' }, { title: '優', min: 11, max: 20, description: '全對' }, { title: '無', min: 0, max: 0, description: '' }] },
+    { name: '說明', max: 10, target: 'doc' }] };
+  rubric.criteria[0].levels = [rubric.criteria[0].levels[1], rubric.criteria[0].levels[0], rubric.criteria[0].levels[2]];
+  const rows = plainOf(env.fn('rubricSheetRows_')(rubric));
+  assert.strictEqual(rows.length, 2 + 5 * 2);
+  assert.ok(rows.every((r) => r.length === 7));
+  assert.strictEqual(rows[1][0], 'v1.0-s');
+  assert.strictEqual(rows[2][0], '＝計分');
+  assert.deepStrictEqual(rows[4], ['', 20, 10, 0, '', '', '']);
+  assert.deepStrictEqual(rows[5].slice(0, 4), ['', '優（11–20 分）', '良（1–10 分）', '無']);
+  assert.strictEqual(rows[7][0], '［說明文件］說明');
+  assert.deepStrictEqual(rows[9], ['', 10, 8, 6, 4, 2, 0]);
+
+  const made = [];
+  const record = env.ctx.SpreadsheetApp.create();
+  env.ctx.SpreadsheetApp.create = (n) => { made.push(n); return Object.assign({}, record, { getId: () => 'new', getUrl: () => 'u', getSheets: () => [env.sheets[0]] }); };
+  assert.deepStrictEqual(plainOf(env.fn('createRubricSheet')(' 接球 ', rubric)), { id: 'new', url: 'u', name: '評分量表－接球' });
+  assert.deepStrictEqual(made, ['評分量表－接球']);
+  assert.deepStrictEqual(plainOf(env.sheets[0].data), rows);
+  const many = { criteria: [{ name: 'x', max: 20, levels: Array.from({ length: 11 }, (_, i) => ({ title: 't' + i, min: 20 - i, max: 20 - i })) }] };
+  assert.throws(() => env.fn('rubricSheetRows_')(many), /10 個等級/);
+});
+
+test('加到多份作業：存成 App 量表，只更新 App 建立的作業說明，單一失敗不影響其他', () => {
+  const env = makeEnv();
+  const works = {
+    w1: { title: '接球', maxPoints: 100, description: '說明\n\n【評分標準】\n1. 舊（1 分）', associatedWithDeveloper: true },
+    w2: { title: '接球', maxPoints: 100, description: '網頁' }, w4: { title: '接球', maxPoints: 100, associatedWithDeveloper: true }
+  };
+  const patched = [];
+  env.ctx.Classroom = { Courses: { CourseWork: {
+    get: (c, id) => { if (!works[id]) throw new Error('not found'); return works[id]; },
+    patch: (body, c, id, o) => { if (id === 'w4') throw new Error('boom'); patched.push([id, body, o]); }
+  } } };
+  const rubric = { criteria: [{ name: '新', max: 100 }] };
+  const items = ['w1', 'w2', 'w3', 'w4'].map((id, i) => ({ courseId: 'c' + i, courseName: '6年' + i + '班', courseWorkId: id }));
+  const res = plainOf(env.fn('addRubricToWorks')(items, rubric, { description: true }));
+  assert.deepStrictEqual(res.map((r) => [r.ok, r.description]), [[true, 'ok'], [true, 'skipped'], [false, ''], [true, 'failed']]);
+  assert.ok(/boom/.test(res[3].error));
+  assert.strictEqual(patched.length, 1);
+  assert.deepStrictEqual(plainOf(patched[0][1]), { description: '說明\n\n【評分標準】\n1. 新（100 分）' });
+  assert.strictEqual(patched[0][2].updateMask, 'description');
+  assert.strictEqual(env.fn('getAssignmentConfig')('c1', 'w2').rubric.criteria[0].name, '新');
+  assert.deepStrictEqual(plainOf(env.fn('listConfiguredWorks')()), ['c0/w1', 'c1/w2', 'c3/w4']);
+  patched.length = 0;
+  env.fn('addRubricToWorks')(items.slice(0, 1), rubric, {});
+  assert.strictEqual(patched.length, 0);
 });
 
 console.log('\n' + passed + ' passed' + (process.exitCode ? ', some FAILED' : ''));
