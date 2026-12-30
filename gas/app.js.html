@@ -224,7 +224,7 @@
       });
 
       /* ---------- 設定頁狀態 ---------- */
-      const st = reactive({ geminiKey: '', geminiModel: '', mailSender: '', mailSignature: '', mailIncludeScores: true, models: [], customModel: false, check: null });
+      const st = reactive({ geminiKey: '', geminiModel: '', mailSender: '', mailSignature: '', mailIncludeScores: true, models: [], customModel: false, check: null, demos: [], demoKeyword: '' });
       /** 模型清單：Gemini 系列在前，版本新的在前 */
       const modelOptions = computed(() => st.models.slice().sort((a, b) => {
         const ga = /^gemini-/.test(a.id) ? 0 : 1, gb = /^gemini-/.test(b.id) ? 0 : 1;
@@ -243,6 +243,7 @@
           const b = await call('getBootstrap');
           user.value = b.user; courses.value = b.courses; version.value = b.version || '';
           PRESETS.value = b.presets || [];
+          st.demos = b.demos || [];
           applySettings(b.settings);
           call('listSavedRubrics').then((r) => { savedRubrics.value = r; }).catch(() => {});
         } catch (e) {
@@ -322,7 +323,12 @@
       }
       function resizeScores() {
         const n = g.rubric.criteria.length;
-        g.rows.forEach((r) => { r.scores = r.scores.slice(0, n); while (r.scores.length < n) r.scores.push(null); recalc(r); });
+        g.rows.forEach((r) => {
+          const had = r.scores.some((x) => x !== null && x !== '');
+          r.scores = r.scores.slice(0, n);
+          while (r.scores.length < n) r.scores.push(null);
+          if (had) recalc(r); // 只有總分的評分（示範檔保底、匯入的總分）不重算
+        });
       }
 
       function meta() {
@@ -442,7 +448,7 @@
         const worker = async () => {
           while (queue.length) {
             const r = queue.shift();
-            r.status = 'running'; r.error = '';
+            r.status = 'running'; r.error = ''; r.fixed = false;
             try {
               const req = {
                 fileId: r.local ? '' : r.fileId,
@@ -452,7 +458,7 @@
                 docBase64: r.localDoc ? r.localDoc.base64 : '',
                 docName: r.localDoc ? r.localDoc.name : '',
                 redact: redactNames(r),
-                rubric: { title: work.value.title, description: work.value.description, criteria: g.rubric.criteria },
+                rubric: { title: work.value.title, description: work.value.description, maxPoints: work.value.maxPoints, criteria: g.rubric.criteria },
                 label: 'S' + String(g.rows.indexOf(r) + 1).padStart(2, '0'),
                 grade: useAi,
                 extraInstruction: g.extra
@@ -462,14 +468,19 @@
               r.doc = res.doc; r.docError = res.docError || '';
               r.docCheck = res.doc ? res.doc.summary : (res.docError ? '無法讀取：' + res.docError : '');
               if (res.grading) {
-                r.scores = res.grading.criteria.map((c) => c.score);
+                const fixed = r.fixed = !!res.grading.fixed; // 直接繳交示範檔：只有總分，沒有各項分數
+                r.scores = fixed ? g.rubric.criteria.map(() => null) : res.grading.criteria.map((c) => c.score);
                 r.reasons = res.grading.criteria.map((c) => c.reason);
                 r.reasonsText = '';
                 r.comment = res.grading.comment;
                 r.teacherNote = res.grading.teacherNote;
                 r.model = res.grading.model;
                 r.finalEdited = false;
-                recalc(r);
+                if (fixed) { r.total = r.finalGrade = res.grading.total; r.finalEdited = true; }
+                else {
+                  recalc(r);
+                  if (res.grading.floor > r.finalGrade) { r.finalGrade = res.grading.floor; r.finalEdited = true; }
+                }
               }
               r.status = 'done';
             } catch (e) {
@@ -481,7 +492,8 @@
         await Promise.all([worker(), worker(), worker()]);
         g.progress.label = useAi ? 'AI 評分完成' : '分析完成';
         busy.value = false;
-        if (useAi) await saveSheet(todo.filter((r) => r.status === 'done'), true);
+        const graded = todo.filter((r) => r.status === 'done' && (useAi || r.fixed));
+        if (graded.length) await saveSheet(graded, true);
         say('完成 ' + (g.progress.done - g.progress.failed) + ' 份' + (g.progress.failed ? '，失敗 ' + g.progress.failed + ' 份（點「詳細」看原因）' : ''), g.progress.failed > 0);
       }
 
@@ -742,6 +754,22 @@
       }
       // 打開設定頁時自動讀取模型清單
       watch(tab, (t) => { if (t === 'settings' && settings.hasGeminiKey && !st.models.length && !busy.value) loadModels(true); });
+      /* 示範檔清單 */
+      function addDemo(ev) {
+        const f = ev.target.files[0];
+        ev.target.value = '';
+        if (!f) return;
+        const reader = new FileReader();
+        reader.onload = () => run(async () => {
+          st.demos = await call('addDemoFile', { name: f.name, keyword: st.demoKeyword, base64: String(reader.result).split(',')[1] });
+          say('已登記示範檔：' + f.name);
+        });
+        reader.readAsDataURL(f);
+      }
+      async function removeDemo(d) {
+        if (!confirm('刪除示範檔「' + d.name + '」？之後繳交這個檔案會照量表由 AI 評分。')) return;
+        await run(async () => { st.demos = await call('removeDemoFile', d.fingerprint, d.keyword); say('已刪除示範檔：' + d.name); });
+      }
       async function checkNow() { await run(async () => { st.check = await call('checkConnections'); }); }
 
       boot();
@@ -751,7 +779,7 @@
         g, work, selectedRows, hasDocCriteria, turnedInCount, dlg, cw, st, fileTitle,
         loadWorks, openWork, rubricTotal, createClassroomRubricNow, shortName, applySavedRubric, applySavedRubricToCreate, saveRubric,
         recalc, selectWhere, stateText, onPick, onDrop, runGrading, saveSheet, openGradeDialog, doWriteGrades,
-        openMailDialog, doSendMail, createWork, saveSettingsNow, clearKey, loadModels, checkNow, sampleRubric,
+        openMailDialog, doSendMail, createWork, saveSettingsNow, clearKey, loadModels, checkNow, addDemo, removeDemo, sampleRubric,
         toggleHistory, importRecords, openLib, libApply, libSaveCurrent, libDelete, libImport, libExport, isLocalOnly
       };
     }
