@@ -13,6 +13,7 @@
     <h1>Scratch 線上評分</h1><span class="small muted">v{{ version }}</span>
     <nav>
       <button :class="{on: tab==='grade'}" @click="tab='grade'">評分</button>
+      <button :class="{on: tab==='helper'}" @click="tab='helper'">量表助手</button>
       <button :class="{on: tab==='create'}" @click="tab='create'">建立作業</button>
       <button :class="{on: tab==='settings'}" @click="tab='settings'">設定</button>
     </nav>
@@ -225,6 +226,124 @@
       </div>
     </section>
 
+    <!-- ===================== 量表助手 ===================== -->
+    <section v-show="tab==='helper' && !booting">
+      <div class="card">
+        <h2>1. 說明這份作業</h2>
+        <div class="small muted">要加到哪些作業？先勾選班級再讀取作業，名稱、說明與滿分會自動帶入。還沒有建立作業時可以略過，直接填下面的欄位。</div>
+        <div class="checks" style="margin:8px 0">
+          <label v-for="c in courses" :key="c.id"><input type="checkbox" :value="c.id" v-model="h.courseIds"> {{ c.name }}</label>
+        </div>
+        <button class="btn" @click="loadHelperWorks" :disabled="busy || !h.courseIds.length">讀取作業</button>
+        <div v-if="h.loaded" class="work-groups">
+          <div v-if="!workGroups.length" class="muted">這些班級沒有作業。</div>
+          <div v-for="grp in workGroups" :key="grp.title" class="work-group">
+            <label class="work-title"><input type="checkbox" :checked="grp.works.every((w) => h.picked.includes(w.key))" @change="toggleGroup(grp)"> {{ grp.title }}</label>
+            <label v-for="w in grp.works" :key="w.key" class="small">
+              <input type="checkbox" :value="w.key" v-model="h.picked" @change="helperPrefill"> {{ w.courseName }}
+              <span v-if="w.state==='DRAFT'" class="badge">草稿</span>
+              <span v-if="h.configured.includes(w.key)" class="badge info">App 已有量表</span>
+            </label>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <label class="field grow">作業名稱<input type="text" v-model="h.title" placeholder="例如：六下期中作業-接球遊戲"></label>
+          <label class="field">類型
+            <select v-model="h.type"><option value="game">遊戲</option><option value="animation">動畫</option><option value="other">其他</option></select>
+          </label>
+          <label class="field">年級<input type="text" v-model="h.grade" style="width:90px"></label>
+          <label class="field">量表總分<input type="number" min="10" v-model.number="h.total" style="width:90px"></label>
+          <label class="field">其中說明文件<input type="number" min="0" v-model.number="h.docPoints" style="width:90px" title="不收程式說明文件時填 0"></label>
+          <label class="field">等級數
+            <select v-model.number="h.levels"><option :value="3">3 級</option><option :value="4">4 級</option><option :value="5">5 級</option></select>
+          </label>
+        </div>
+        <label class="field" style="margin-top:8px">作業說明（學生要做什麼）
+          <textarea v-model="h.description" rows="3" placeholder="例如：做一個接水果遊戲，用左右鍵移動籃子，接到水果加分，60 秒後結束"></textarea>
+        </label>
+        <div class="small muted" style="margin-top:8px">這次要評的重點（可複選）</div>
+        <div class="checks">
+          <label v-for="c in CONCEPTS" :key="c"><input type="checkbox" :value="c" v-model="h.concepts"> {{ c }}</label>
+        </div>
+        <label class="field" style="margin-top:8px">其他要求（選填）
+          <textarea v-model="h.extra" rows="2" placeholder="例如：計分功能最重要；不要求音效；學生還沒學過廣播"></textarea>
+        </label>
+        <div class="row" style="margin-top:10px">
+          <button class="btn primary" @click="helperGenerate" :disabled="busy || !settings.hasGeminiKey || !(h.title.trim() || h.description.trim())">AI 產生量表</button>
+          <span class="muted small">或從現成的量表開始：</span>
+          <select @change="helperFromPreset($event)" :disabled="busy">
+            <option value="">貓咪盃評分規準…</option>
+            <option v-for="p in presets" :key="p.id" :value="p.id">{{ p.title }}</option>
+          </select>
+          <select v-if="savedRubrics.length" @change="helperFromSaved($event)" :disabled="busy">
+            <option value="">量表庫…</option>
+            <option v-for="(r,i) in savedRubrics" :key="i" :value="i">{{ r.name || r.title }}</option>
+          </select>
+          <span v-if="busy" class="small muted">處理中…</span>
+        </div>
+      </div>
+
+      <template v-if="h.rubric">
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <h2>2. 檢查與修改（總分 {{ rubricTotal(h.rubric) }}）</h2>
+          <div class="row">
+            <button v-if="rubricTotal(h.rubric) !== h.total && h.total > 0" class="btn" @click="helperRescale" :disabled="busy" title="各項配分與等級分數依比例換算">總分換算成 {{ h.total }}</button>
+            <button class="btn" @click="openLib('helper')" :disabled="busy">量表庫…</button>
+          </div>
+        </div>
+        <div v-if="h.note" class="notice info" style="margin-top:8px">AI 提醒：{{ h.note }}</div>
+        <rubric-editor :rubric="h.rubric"></rubric-editor>
+        <div v-if="settings.hasGeminiKey" class="row" style="margin-top:10px">
+          <label class="field grow">請 AI 修改<input type="text" v-model="h.instruction" placeholder="例如：把創意設計降為 10 分，多的分數加到計分功能；文字再簡單一點"></label>
+          <button class="btn" style="align-self:flex-end" @click="helperRevise" :disabled="busy || !h.instruction.trim()">修改</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>3. 加到作業</h2>
+        <template v-if="pickedWorks.length">
+          <div class="small">已選 {{ pickedWorks.length }} 份作業：</div>
+          <ul class="picked">
+            <li v-for="w in pickedWorks" :key="w.key">{{ w.courseName }}｜{{ w.title }}
+              <a v-if="w.link" :href="w.link" target="_blank" class="small">在 Classroom 開啟</a>
+              <span v-if="w.maxPoints && w.maxPoints !== rubricTotal(h.rubric)" class="small" style="color:var(--warn)">作業滿分 {{ w.maxPoints }}，和量表總分不同</span>
+              <template v-if="h.results[w.key]">
+                <span v-if="h.results[w.key].ok" class="badge ok">已加到 App</span>
+                <span v-if="h.results[w.key].description==='ok'" class="badge ok">已寫進作業說明</span>
+                <span v-if="h.results[w.key].description==='skipped'" class="badge warn">網頁建立的作業，作業說明未更新</span>
+                <span v-if="h.results[w.key].error" class="small" style="color:var(--bad)">{{ h.results[w.key].error }}</span>
+              </template>
+            </li>
+          </ul>
+        </template>
+        <p v-else class="muted">第 1 步還沒有選作業。可以回去勾選，或按「用這份量表建立新作業」。</p>
+
+        <h3>給 App 評分用</h3>
+        <label v-if="pickedWorks.length" :class="{muted: !pickedByApp}"><input type="checkbox" v-model="h.toDescription" :disabled="!pickedByApp"> 同時把評分標準寫進作業說明給學生看（只有 App 建立的作業可以，已選 {{ pickedByApp }} 份）</label>
+        <div class="row" style="margin-top:8px">
+          <button class="btn primary" @click="helperApply" :disabled="busy || !pickedWorks.length">加到 {{ pickedWorks.length }} 份作業</button>
+          <button class="btn" @click="helperToCreate" :disabled="busy">用這份量表建立新作業</button>
+        </div>
+
+        <h3>給 Classroom 顯示與批改用</h3>
+        <p class="small muted">Classroom 沒有開放學校帳號用程式新增量表，但可以從試算表匯入。App 會先做好格式正確的試算表，每份作業匯入一次即可。</p>
+        <button class="btn" @click="helperSheet" :disabled="busy">{{ h.sheet ? '重新產生試算表' : '產生匯入用試算表' }}</button>
+        <div v-if="h.sheet" class="sheet-steps">
+          <div class="row"><a :href="h.sheet.url" target="_blank">{{ h.sheet.name }}</a>
+            <input type="text" readonly :value="h.sheet.url" class="grow" aria-label="試算表網址"><button class="btn" @click="copySheetUrl">複製網址</button></div>
+          <ol>
+            <li>在 Classroom 開啟作業，按「編輯」。</li>
+            <li>右側「評分量表」→「＋ 評分量表」→「從試算表匯入」。</li>
+            <li>在「近期存取」點選「{{ h.sheet.name }}」（或貼上網址）→「新增」。</li>
+            <li>檢查內容後按右上角「儲存」，再儲存作業。</li>
+          </ol>
+          <div class="small muted">作業已經有量表時，要先在 Classroom 移除舊的量表才能匯入。匯入完成後，這個試算表可以刪除。</div>
+        </div>
+      </div>
+      </template>
+    </section>
+
     <!-- ===================== 建立作業 ===================== -->
     <section v-show="tab==='create' && !booting">
       <div class="notice info">只有由本 App 建立的作業，之後才能用 API 寫回成績與發還。可一次建立到多個班級。</div>
@@ -267,7 +386,7 @@
         </div>
         <rubric-editor :rubric="cw.rubric"></rubric-editor>
         <label style="display:block;margin-top:8px"><input type="checkbox" v-model="cw.rubricInDescription"> 把評分標準附在作業說明中給學生看</label>
-        <label style="display:block;margin-top:4px"><input type="checkbox" v-model="cw.classroomRubric"> 同時在 Classroom 作業上建立評分量表（<b>學校帳號未授權</b>，預設不勾；需 Education Plus 或 Teaching and Learning 授權。可在 Classroom 手動建立一次後用「重複使用評分量表」套用）</label>
+        <label style="display:block;margin-top:4px"><input type="checkbox" v-model="cw.classroomRubric"> 同時在 Classroom 作業上建立評分量表（<b>學校帳號未授權</b>，預設不勾；需 Education Plus 或 Teaching and Learning 授權。沒有授權時，請到「量表助手」產生試算表，再到 Classroom 匯入）</label>
       </div>
       <div class="card">
         <div class="row">
@@ -449,10 +568,27 @@
         <td><input type="number" min="1" v-model.number="c.max"></td>
         <td>
           <textarea v-model="c.description" rows="2" style="width:100%"></textarea>
-          <div v-if="levelsSummary(c)" class="small muted">等級：{{ levelsSummary(c) }}
-            <button class="link small" @click="c.levels = null">移除等級</button></div>
+          <div class="small muted lib-actions"><span v-if="levelsSummary(c)" :style="levelsStale(c) ? 'color:var(--warn)' : ''">等級：{{ levelsSummary(c) }}　</span>
+            <button class="link small" @click="editLevels(c, i)">{{ open === i ? '收合等級' : (c.levels && c.levels.length ? '編輯等級' : '加入等級') }}</button>
+            <button v-if="c.levels && c.levels.length" class="link small" @click="c.levels = null; open = -1">移除等級</button></div>
+          <table v-if="open === i && c.levels" class="levels">
+            <thead><tr><th style="width:130px">等級名稱</th><th style="width:140px">分數（最低～最高）</th><th>學生作品的樣子</th><th style="width:44px"></th></tr></thead>
+            <tbody>
+              <tr v-for="(l,j) in c.levels" :key="j">
+                <td><input type="text" v-model="l.title"></td>
+                <td style="white-space:nowrap"><input type="number" min="0" v-model.number="l.min"> ～ <input type="number" min="0" v-model.number="l.max"></td>
+                <td><textarea v-model="l.description" rows="2"></textarea></td>
+                <td><button class="link small" @click="c.levels.splice(j,1)">刪除</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="open === i && c.levels" class="small lib-actions">
+            <button class="link small" @click="addLevel(c)">新增等級</button>
+            <button class="link small" @click="recalcLevels(c)" title="依滿分平均分配各等級的分數區間，等級名稱與說明不變">重算分數</button>
+            <span class="muted">由高分到低分排列；Classroom 量表使用每一級的最高分。</span>
+          </div>
         </td>
-        <td><button class="link" @click="rubric.criteria.splice(i,1)">刪除</button></td>
+        <td><button class="link" @click="removeCriterion(i)">刪除</button></td>
       </tr>
     </tbody>
   </table>

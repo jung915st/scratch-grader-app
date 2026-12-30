@@ -226,7 +226,8 @@ function toClassroomCriteria_(rubric) {
     var levels = (c.levels && c.levels.length && Number(c.levels[0].max) === max) ? c.levels : autoLevels_(max);
     var seen = {};
     var out = [];
-    levels.forEach(function (l) {
+    // Classroom 要求等級依分數排序
+    levels.slice().sort(function (a, b) { return Number(b.max) - Number(a.max); }).forEach(function (l) {
       var pts = Number(l.max);
       if (seen[pts]) return;
       seen[pts] = true;

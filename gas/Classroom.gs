@@ -56,11 +56,7 @@ function createCourseWork(spec) {
   if (spec.rubric) validateRubric_(spec.rubric);
 
   var description = spec.description || '';
-  if (spec.rubric && spec.rubricInDescription) {
-    description += (description ? '\n\n' : '') + '【評分標準】\n' + spec.rubric.criteria.map(function (c, i) {
-      return (i + 1) + '. ' + (c.target === 'doc' ? '［說明文件］' : '') + c.name + '（' + c.max + ' 分）' + (c.description ? '：' + c.description : '');
-    }).join('\n');
-  }
+  if (spec.rubric && spec.rubricInDescription) description = withRubricText_(description, spec.rubric);
 
   var resource = {
     title: spec.title,
@@ -244,14 +240,14 @@ function compactApiError_(text) {
 function rubricError_(msg) {
   if (/already|ALREADY_EXISTS/i.test(msg)) return '這份作業已經有評分量表了';
   if (/Method not found/i.test(msg)) {
-    return 'Classroom 評分量表 API 對這個 Apps Script 專案不開放（' + msg + '）。請在 Classroom 網頁手動建立一次量表，之後用「重複使用評分量表」套用到其他作業';
+    return 'Classroom 評分量表 API 對這個 Apps Script 專案不開放（' + msg + '）。請改用「量表助手」產生試算表，到 Classroom 作業的「評分量表 → 從試算表匯入」，或「重複使用評分量表」';
   }
   if (/ProjectPermissionDenied|Developer Console project|OAuth client/i.test(msg)) {
     return '只能為本 App 建立的作業新增評分量表（' + msg + '）';
   }
   if (/HTTP 403/.test(msg)) {
     return '學校帳號沒有用 API 建立評分量表的權限（可能需要 Education Plus 或 Teaching and Learning 授權）。' +
-      '可以在 Classroom 網頁手動建立一次，之後用「重複使用評分量表」套用到其他作業。原始訊息：' + msg;
+      '請改用「量表助手」產生試算表，到 Classroom 作業的「評分量表 → 從試算表匯入」，或「重複使用評分量表」。原始訊息：' + msg;
   }
   return '建立評分量表失敗：' + msg;
 }

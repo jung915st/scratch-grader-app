@@ -7,11 +7,16 @@ const [vuePath, outPath] = process.argv.slice(2);
 let html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
 const mock = `<script>
 ${fs.readFileSync(path.join(dir, 'Presets.gs'), 'utf8').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')}
+${fs.readFileSync(path.join(dir, 'RubricHelper.gs'), 'utf8')}
+function validateRubric_(r) { if (!r || !r.criteria.length) throw new Error('請先設定評分量表'); }
+function isDocCriterion_(c) { return c.target === 'doc'; }
+function uniqueName_(n) { return n; }
 const DB = {
   courses: [{id:'c1', name:'6年1班', section:'', link:'#'}, {id:'c2', name:'6年2班', section:'', link:'#'}],
   works: {c1: [
     {id:'w1', title:'六下期中作業-接球遊戲', description:'', state:'PUBLISHED', maxPoints:100, due:'2026-12-20 23:59', link:'#', byApp:true},
-    {id:'w0', title:'六上期中作業-小遊戲', description:'', state:'PUBLISHED', maxPoints:100, due:'2026-11-29 23:59', link:'#', byApp:false}]},
+    {id:'w0', title:'六上期中作業-小遊戲', description:'', state:'PUBLISHED', maxPoints:100, due:'2026-11-29 23:59', link:'#', byApp:false}],
+    c2: [{id:'w2', title:'六下期中作業-接球遊戲', description:'用左右鍵接球，接到加分。請一併上傳程式說明文件。', state:'DRAFT', maxPoints:100, due:'', link:'#', byApp:true}]},
   subs: ['6年一班01號王小明','6年一班02號陳小華','6年一班03號林小美','6年一班04號張小強'].map((n,i)=>({
     submissionId:'s'+i, userId:'u'+i, name:n, email:'s'+i+'@school.example', state: i===3?'CREATED':'TURNED_IN', late:i===2,
     draftGrade:null, assignedGrade:null, files: i===3?[]:[{id:'f'+i, title:'作品'+i+'.sb3', link:'#', kind:'sb3'}].concat(i<2?[{id:'d'+i, title:'程式說明文件'+i+'.docx', link:'#', kind:'doc'}]:[]), link:'#'}))
@@ -20,6 +25,11 @@ const rubric = {criteria:[{name:'角色控制與動作設計',max:20,description
 DB.lib = [{name:'六上期中作業-小遊戲', rubric}];
 const impl = {
   getBootstrap: () => ({version:'0.4.0', user:'teacher@school.example', settings: impl.getSettings(), courses: DB.courses, presets: listRubricPresets(), demos: [{name:'期中作業.sb3', keyword:'期中', fingerprint:'a'}, {name:'L4作業示範.sb3', keyword:'期末', fingerprint:'b'}]}),
+  rangeLevels: (l, m) => rangeLevels(l, m), blankLevels: (m, n) => blankLevels(m, n), rescaleRubric: (r, t) => rescaleRubric(r, t),
+  listConfiguredWorks: () => ['c1/w1'],
+  generateRubric: (s) => ({rubric: rescaleRubric(s.current || {criteria: catPresets_()[1].criteria.filter((c) => s.docPoints || c.target !== 'doc')}, s.total), note:'請確認計時的秒數是否符合作業說明。', model:'gemini-3.6-flash'}),
+  addRubricToWorks: (items, r, o) => items.map((x) => ({courseId:x.courseId, courseWorkId:x.courseWorkId, ok:true, description: !o.description ? '' : x.courseWorkId === 'w0' ? 'skipped' : 'ok'})),
+  createRubricSheet: (n) => ({id:'sheet1', url:'https://docs.google.com/spreadsheets/d/sheet1/edit', name:'評分量表－' + n}),
   createClassroomRubric: () => ({ok:true, id:'r1'}),
   getSettings: () => ({hasGeminiKey:true, geminiModel:'gemini-3.6-flash', recordUrl:'', mailSender:'資訊老師', mailSignature:'資訊老師 敬上', mailIncludeScores:true}),
   listSavedRubrics: () => DB.lib.map((x) => ({name: x.name, title: x.name, rubric: x.rubric})),
