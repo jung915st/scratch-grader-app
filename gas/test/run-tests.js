@@ -577,13 +577,13 @@ function demoEnv() {
   env.mid = { title: '六上期中作業', maxPoints: 100, criteria: [{ name: '程式', max: 100 }] };
   env.fin = { title: '六上期末作業', maxPoints: 100, criteria: [{ name: '程式', max: 70 }, { name: '文件', max: 30, target: 'doc' }] };
   env.fetchReply = () => { throw new Error('不應呼叫 Gemini'); };
-  env.grade = (project, rubric, doc) => {
+  env.grade = (project, rubric, doc, ai = true) => {
     // 說明文件以分析結果代替檔案：{chars, images}，{error} 代表無法讀取
     env.ctx.loadAndAnalyzeDoc_ = () => {
       if (doc.error) throw new Error(doc.error);
       return { analysis: { text: '', title: '', fields: [], checks: [], imageRefs: [], stats: { chars: doc.chars, images: doc.images || 0 } }, images: [], skippedImages: 0 };
     };
-    return env.fn('analyzeAndGrade')({ base64: JSON.stringify(project), docFileId: doc ? 'd1' : '', rubric, grade: true }).grading;
+    return env.fn('analyzeAndGrade')({ base64: JSON.stringify(project), docFileId: doc ? 'd1' : '', rubric, grade: ai }).grading;
   };
   return env;
 }
@@ -623,6 +623,28 @@ test('示範檔：另存、移動、變數值改變仍算示範檔；改積木�
   }
   assert.ok(!env.grade(fixtureProject(), Object.assign({}, env.mid, { title: '平時練習' }), null).fixed);
   assert.strictEqual(calls, 3);
+});
+
+test('沒有 Gemini 金鑰時：示範檔仍給固定分數，其他作品只分析', () => {
+  const env = demoEnv();
+  assert.strictEqual(env.grade(fixtureProject(), env.fin, null, false).total, 70);
+  assert.strictEqual(env.grade(fixtureProject(), env.fin, { chars: 200 }, false), null);
+  const own = fixtureProject();
+  own.targets[0].blocks.s2.inputs.VALUE = [1, [10, '61']];
+  assert.strictEqual(env.grade(own, env.mid, null, false), null);
+});
+
+test('示範檔指紋：只改巢狀的運算積木（ID 不變）也算修改', () => {
+  const env = makeEnv();
+  const make = (op, num) => ({ targets: [{ isStage: true, name: 'Stage', costumes: [], blocks: {
+    a: { opcode: 'control_wait_until', topLevel: true, next: null, parent: null, fields: {}, inputs: { CONDITION: [2, 'b'] } },
+    b: { opcode: op, next: null, parent: 'a', fields: {}, inputs: { OPERAND1: [3, 'c', [10, '']], OPERAND2: [1, [10, num]] } },
+    c: { opcode: 'sensing_timer', next: null, parent: 'b', fields: {}, inputs: {} } } }] });
+  const fp = env.fn('demoFingerprint_');
+  const base = fp(make('operator_gt', '50'));
+  assert.strictEqual(fp(make('operator_gt', '50')), base);
+  assert.notStrictEqual(fp(make('operator_lt', '50')), base);
+  assert.notStrictEqual(fp(make('operator_gt', '30')), base);
 });
 
 test('示範檔＋自己寫的說明文件：照量表評分，另給 75 分下限', () => {

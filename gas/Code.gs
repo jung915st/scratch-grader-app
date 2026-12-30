@@ -64,14 +64,13 @@ function analyzeAndGrade(req) {
     docError: docError,
     grading: null
   };
-  if (req.grade) {
-    validateRubric_(req.rubric);
-    var demo = project ? findDemo_(project, req.rubric.title) : null;
-    if (demo) out.grading = demoGrading_(demo, req.rubric, doc, docError);
-    if (!out.grading) {
-      out.grading = gradeWithGemini_(features, req.rubric, req.label || '學生', req.extraInstruction || '', doc, { docError: docError });
-      if (demo) applyDemoFloor_(out.grading, demo, req.rubric);
-    }
+  // 示範檔的固定分數不需要 Gemini，沒有設定金鑰（grade 為 false）時也給分
+  if (req.grade || req.rubric) validateRubric_(req.rubric);
+  var demo = project && req.rubric ? findDemo_(project, req.rubric.title) : null;
+  if (demo) out.grading = demoGrading_(demo, req.rubric, doc, docError);
+  if (!out.grading && req.grade) {
+    out.grading = gradeWithGemini_(features, req.rubric, req.label || '學生', req.extraInstruction || '', doc, { docError: docError });
+    if (demo) applyDemoFloor_(out.grading, demo, req.rubric);
   }
   return out;
 }

@@ -448,7 +448,7 @@
         const worker = async () => {
           while (queue.length) {
             const r = queue.shift();
-            r.status = 'running'; r.error = '';
+            r.status = 'running'; r.error = ''; r.fixed = false;
             try {
               const req = {
                 fileId: r.local ? '' : r.fileId,
@@ -468,7 +468,7 @@
               r.doc = res.doc; r.docError = res.docError || '';
               r.docCheck = res.doc ? res.doc.summary : (res.docError ? '無法讀取：' + res.docError : '');
               if (res.grading) {
-                const fixed = res.grading.fixed; // 直接繳交示範檔：只有總分，沒有各項分數
+                const fixed = r.fixed = !!res.grading.fixed; // 直接繳交示範檔：只有總分，沒有各項分數
                 r.scores = fixed ? g.rubric.criteria.map(() => null) : res.grading.criteria.map((c) => c.score);
                 r.reasons = res.grading.criteria.map((c) => c.reason);
                 r.reasonsText = '';
@@ -492,7 +492,8 @@
         await Promise.all([worker(), worker(), worker()]);
         g.progress.label = useAi ? 'AI 評分完成' : '分析完成';
         busy.value = false;
-        if (useAi) await saveSheet(todo.filter((r) => r.status === 'done'), true);
+        const graded = todo.filter((r) => r.status === 'done' && (useAi || r.fixed));
+        if (graded.length) await saveSheet(graded, true);
         say('完成 ' + (g.progress.done - g.progress.failed) + ' 份' + (g.progress.failed ? '，失敗 ' + g.progress.failed + ' 份（點「詳細」看原因）' : ''), g.progress.failed > 0);
       }
 
